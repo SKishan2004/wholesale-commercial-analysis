@@ -107,6 +107,11 @@ export interface MultiCarrierSimulationInput {
   id?: string;
   name?: string;
   description?: string;
+  sourceOperator?: string;
+  destinationCountry?: string;
+  destinationOperator?: string;
+  isSaved?: boolean;
+  isApproved?: boolean;
   outgoingMinutes: number;      // Baseline Total Outgoing Minutes (e.g. 100000)
   incomingMinutes: number;      // Baseline Total Incoming Minutes (e.g. 200000)
   outgoingRevenueRate: number;  // Outgoing Subscriber Revenue Rate Per Min (e.g. 1.00)
@@ -127,6 +132,11 @@ export interface MultiCarrierSimulationOutput {
   id?: string;
   name: string;
   description?: string;
+  sourceOperator?: string;
+  destinationCountry?: string;
+  destinationOperator?: string;
+  isSaved?: boolean;
+  isApproved?: boolean;
   outgoingMinutes: number;
   incomingMinutes: number;
   outgoingRevenueRate: number;

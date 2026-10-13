@@ -168,7 +168,7 @@ app.post('/api/import/commit', async (req, res) => {
     });
 
     // Clean up temp upload file after copying to permanent storage
-    fs.unlink(pendingUploadMeta.tempFilePath, () => {});
+    fs.unlink(pendingUploadMeta.tempFilePath, () => { });
 
     pendingValidatedRecords = [];
     pendingUploadMeta = null;

@@ -136,8 +136,7 @@ export const FinalScenarioWorkspace: React.FC<FinalScenarioWorkspaceProps> = ({
       carriers.length > 0
         ? carriers
         : [
-            { carrierName: 'Carrier A', outgoingShare: 60, incomingShare: 50, incomingRevenueRate: 0.50, outgoingCostRate: 0.70 },
-            { carrierName: 'Carrier B', outgoingShare: 40, incomingShare: 50, incomingRevenueRate: 0.40, outgoingCostRate: 0.60 }
+            { carrierName: 'Mobily', outgoingShare: 100, incomingShare: 100, incomingRevenueRate: 0.50, outgoingCostRate: 0.70 }
           ]
     );
   };
@@ -660,7 +659,7 @@ export const FinalScenarioWorkspace: React.FC<FinalScenarioWorkspaceProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <PieChart className="w-4 h-4 text-amber-600" />
-                <h3 className="text-sm font-bold text-slate-900">Final Carrier Breakdown</h3>
+                <h3 className="text-sm font-bold text-slate-900">Final Operator Breakdown</h3>
               </div>
               <span className="text-xs text-slate-400 font-medium">
                 {finalScenario?.carrierResults?.length || 0} Carriers

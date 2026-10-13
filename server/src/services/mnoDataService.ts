@@ -91,7 +91,8 @@ export async function parseMnoExcel(): Promise<MnoCountry[]> {
 
     const region = row.getCell(1).text?.trim() || '';
     const subRegion = row.getCell(2).text?.trim() || '';
-    const country = row.getCell(3).text?.trim() || '';
+    const rawCountry = row.getCell(3).text?.trim() || '';
+    const country = rawCountry.toUpperCase();
     const formerlyKnownAs = row.getCell(4).text?.trim() || '';
     const population = row.getCell(5).text?.trim() || '';
     const mobileUsers = row.getCell(6).text?.trim() || '';

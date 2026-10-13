@@ -167,6 +167,11 @@ model CommercialSimulation {
   name                String
   description         String?                  @default("")
   status              String                   @default("DRAFT")
+  sourceOperator      String?                  @default("Mobily")
+  destinationCountry  String?
+  destinationOperator String?
+  isSaved             Boolean                  @default(false)
+  isApproved          Boolean                  @default(false)
   outgoingMinutes     Float                    @default(100000)
   incomingMinutes     Float                    @default(200000)
   outgoingRevenueRate Float                    @default(1.0)
