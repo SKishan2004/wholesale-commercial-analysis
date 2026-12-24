@@ -1,3 +1,5 @@
+import { DEFAULT_SOURCE_COUNTRY, getDefaultReportingCurrency } from '../config/currencyConfig';
+
 export interface ValidationErrorItem {
   rowNumber: number;
   column: string;
@@ -167,7 +169,7 @@ export function validateCommercialRow(
       operator_name: String(row.operator_name || 'Default Operator').trim(),
       carrier_code: String(row.carrier_code).trim(),
       carrier_name: String(row.carrier_name || 'Default Carrier').trim(),
-      source_country: String(row.source_country || 'India').trim(),
+      source_country: String(row.source_country || DEFAULT_SOURCE_COUNTRY).trim(),
       dest_country: String(row.dest_country || row.destination_country || 'Global').trim(),
       region: String(row.region || 'Global').trim(),
       route_code: String(row.route_code).trim(),
@@ -182,7 +184,7 @@ export function validateCommercialRow(
       out_rev_rate: outRevRate,
       interconnect_rate: Number(row.interconnect_rate || 0),
       cable_cost: Number(row.cable_cost || row.cable_capacity_cost || 0),
-      currency: String(row.currency || 'INR').trim()
+      currency: String(row.currency || getDefaultReportingCurrency()).trim()
     } : undefined
   };
 }

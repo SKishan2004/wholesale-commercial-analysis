@@ -1,13 +1,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../db/prismaClient';
 import { calculateMultiCarrierSimulation } from '../calculation/calculationEngine';
 import {
   getFinalScenario,
   updateFinalScenario,
   copySimulationToFinalScenario
 } from '../services/finalScenarioRepository';
-
-const prisma = new PrismaClient();
 
 describe('Phase 2 - Final Scenario & Comparison API Integration Tests', () => {
   let sim1Id: string;

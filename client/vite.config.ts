@@ -11,5 +11,17 @@ export default defineConfig({
         changeOrigin: true
       }
     }
+  },
+  build: {
+    chunkSizeWarningLimit: 850,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          echarts: ['echarts', 'echarts-for-react'],
+          icons: ['lucide-react']
+        }
+      }
+    }
   }
 });

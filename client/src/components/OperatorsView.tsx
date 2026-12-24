@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Building2, Search, ArrowRight, ChevronDown, Check, Globe, Sparkles, Layers, Award } from 'lucide-react';
+import { Building2, Search, ArrowRight, ChevronDown, Check, Globe, Sparkles, Layers, Award, AlertTriangle, FlaskConical } from 'lucide-react';
 import { CarrierSimulationWorkspace, SimulationContext, SimulationModel } from './CarrierSimulationWorkspace';
 import { generateCountrySampleBaseline, CountrySampleBaseline } from '../utils/sampleDataGenerator';
+import { safeParseJson } from '../utils/apiUtils';
+import { getCountryFlag } from '../utils/countryFlags';
 
 export interface MnoOperator {
   operatorName: string;
@@ -27,32 +29,35 @@ interface OperatorsViewProps {
   selectedContext: SimulationContext | null;
   onSelectOperator: (country: string, operatorName: string) => void;
   onClearContext: () => void;
+  onOpenOptimisationStudio?: (country?: string) => void;
 }
 
 export interface OperatorRowCalculated {
   operatorName: string;
+  provenance: 'SAVED_SIMULATION' | 'SAMPLE_PREVIEW' | 'MISSING';
   isSaved: boolean;
-  outgoingMins: number;
-  incomingMins: number;
-  outgoingShare: number;
-  incomingShare: number;
-  incomingRevenueRate: number;
-  outgoingCostRate: number;
-  outgoingRevenueRate: number;
-  allocatedOutMins: number;
-  allocatedIncMins: number;
-  incomingRevenue: number;
-  subscriberRevenue: number;
-  totalRevenue: number;
-  totalWholesaleCost: number;
-  netProfit: number;
-  profitMarginPct: number;
+  outgoingMins: number | null;
+  incomingMins: number | null;
+  outgoingShare: number | null;
+  incomingShare: number | null;
+  incomingRevenueRate: number | null;
+  outgoingCostRate: number | null;
+  outgoingRevenueRate: number | null;
+  allocatedOutMins: number | null;
+  allocatedIncMins: number | null;
+  incomingRevenue: number | null;
+  subscriberRevenue: number | null;
+  totalRevenue: number | null;
+  totalWholesaleCost: number | null;
+  netProfit: number | null;
+  profitMarginPct: number | null;
 }
 
 export const OperatorsView: React.FC<OperatorsViewProps> = ({
   selectedContext,
   onSelectOperator,
-  onClearContext
+  onClearContext,
+  onOpenOptimisationStudio
 }) => {
   const [countries, setCountries] = useState<MnoCountry[]>([]);
   const [selectedCountry, setSelectedCountry] = useState<MnoCountry | null>(null);
@@ -60,6 +65,7 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
   const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [savedSimulations, setSavedSimulations] = useState<SimulationModel[]>([]);
+  const [showSamplePreview, setShowSamplePreview] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -69,7 +75,7 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
     try {
       const res = await fetch('/api/simulations');
       if (res.ok) {
-        const data = await res.json();
+        const data = await safeParseJson(res, { simulations: [] });
         if (data.simulations) {
           setSavedSimulations(data.simulations);
         }
@@ -122,9 +128,11 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
     const handleFocus = () => fetchSavedSimulations();
 
     window.addEventListener('simulationSaved', handleSavedEvent);
+    window.addEventListener('dataImported', handleSavedEvent);
     window.addEventListener('focus', handleFocus);
     return () => {
       window.removeEventListener('simulationSaved', handleSavedEvent);
+      window.removeEventListener('dataImported', handleSavedEvent);
       window.removeEventListener('focus', handleFocus);
     };
   }, []);
@@ -151,15 +159,22 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
     c.country.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  // Helper matching functions for selected country
+  // Match ONLY explicitly saved simulations for selected country
   const countrySims = selectedCountry
     ? savedSimulations.filter(
-        s => (s as any).destinationCountry?.trim().toLowerCase() === selectedCountry.country.trim().toLowerCase()
+        s =>
+          (s as any).isSaved === true &&
+          (s as any).destinationCountry?.trim().toLowerCase() === selectedCountry.country.trim().toLowerCase()
       )
     : [];
 
-  // Calculate Operator Distribution Rows & Aggregated Country Summary
+  // Calculate Operator Distribution Rows WITHOUT silently blending sample data into saved records
   let operatorRows: OperatorRowCalculated[] = [];
+  let savedCount = 0;
+  let samplePreviewCount = 0;
+  let missingCount = 0;
+  let hasMixedBaselines = false;
+
   let countryTotalOutgoingMins = 0;
   let countryTotalIncomingMins = 0;
   let countryTotalIncomingRev = 0;
@@ -170,85 +185,141 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
   let countryProfitMarginPct = 0;
 
   if (selectedCountry) {
-    const sampleBaseline: CountrySampleBaseline = generateCountrySampleBaseline(
-      selectedCountry.country,
-      selectedCountry.operators
-    );
+    const sampleBaseline: CountrySampleBaseline | null = showSamplePreview
+      ? generateCountrySampleBaseline(selectedCountry.country, selectedCountry.operators)
+      : null;
+
+    const baselineSignatures = new Set<string>();
 
     operatorRows = selectedCountry.operators.map((op) => {
       const savedSim = countrySims.find(
         s => (s as any).destinationOperator?.trim().toLowerCase() === op.operatorName.trim().toLowerCase()
       );
 
-      let isSaved = false;
-      let outgoingMins = sampleBaseline.totalOutgoingMinutes;
-      let incomingMins = sampleBaseline.totalIncomingMinutes;
-      let outgoingShare = 100;
-      let incomingShare = 100;
-      let incomingRevenueRate = 0.50;
-      let outgoingCostRate = 0.70;
-      let outgoingRevenueRate = sampleBaseline.outgoingRevenueRate;
-
       if (savedSim) {
-        isSaved = true;
+        savedCount++;
         const carrier = savedSim.carrierResults?.[0];
-        outgoingMins = savedSim.outgoingMinutes || sampleBaseline.totalOutgoingMinutes;
-        incomingMins = savedSim.incomingMinutes || sampleBaseline.totalIncomingMinutes;
-        outgoingShare = carrier?.outgoingSharePct ?? (savedSim.outgoingMinutes > 0 ? 100 : 100);
-        incomingShare = carrier?.incomingSharePct ?? 100;
-        incomingRevenueRate = carrier?.incomingRevenueRate ?? savedSim.outgoingRevenueRate ?? 0.50;
-        outgoingCostRate = carrier?.outgoingCostRate ?? 0.70;
-        outgoingRevenueRate = savedSim.outgoingRevenueRate ?? sampleBaseline.outgoingRevenueRate;
-      } else {
+        const outgoingMins = savedSim.outgoingMinutes ?? 0;
+        const incomingMins = savedSim.incomingMinutes ?? 0;
+        baselineSignatures.add(`${outgoingMins}::${incomingMins}`);
+
+        const outgoingShare = carrier?.outgoingSharePct ?? 0;
+        const incomingShare = carrier?.incomingSharePct ?? 0;
+        const incomingRevenueRate = carrier?.incomingRevenueRate ?? 0;
+        const outgoingCostRate = carrier?.outgoingCostRate ?? 0;
+        const outgoingRevenueRate = savedSim.outgoingRevenueRate ?? 0;
+
+        const allocatedOutMins = savedSim.totals?.totalOutgoingTraffic ?? outgoingMins * (outgoingShare / 100);
+        const allocatedIncMins = savedSim.totals?.totalIncomingTraffic ?? incomingMins * (incomingShare / 100);
+        const incomingRevenue = savedSim.totals?.totalIncomingRevenue ?? allocatedIncMins * incomingRevenueRate;
+        const subscriberRevenue = savedSim.totals?.totalSubscriberRevenue ?? allocatedOutMins * outgoingRevenueRate;
+        const totalRevenue = savedSim.totals?.totalRevenue ?? incomingRevenue + subscriberRevenue;
+        const totalWholesaleCost = savedSim.totals?.totalWholesaleCost ?? allocatedOutMins * outgoingCostRate;
+        const netProfit = savedSim.totals?.netProfit ?? totalRevenue - totalWholesaleCost;
+        const profitMarginPct = savedSim.totals?.profitMarginPct ?? (totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0);
+
+        return {
+          operatorName: op.operatorName,
+          provenance: 'SAVED_SIMULATION',
+          isSaved: true,
+          outgoingMins,
+          incomingMins,
+          outgoingShare,
+          incomingShare,
+          incomingRevenueRate,
+          outgoingCostRate,
+          outgoingRevenueRate,
+          allocatedOutMins,
+          allocatedIncMins,
+          incomingRevenue,
+          subscriberRevenue,
+          totalRevenue,
+          totalWholesaleCost,
+          netProfit,
+          profitMarginPct
+        };
+      }
+
+      if (showSamplePreview && sampleBaseline) {
+        samplePreviewCount++;
         const sampleOp = sampleBaseline.operators.find(
           s => s.operatorName.trim().toLowerCase() === op.operatorName.trim().toLowerCase()
         );
-        if (sampleOp) {
-          outgoingShare = sampleOp.outgoingShare;
-          incomingShare = sampleOp.incomingShare;
-          incomingRevenueRate = sampleOp.incomingRevenueRate;
-          outgoingCostRate = sampleOp.outgoingCostRate;
-          outgoingRevenueRate = sampleOp.outgoingRevenueRate;
-        }
+        const outgoingMins = sampleBaseline.totalOutgoingMinutes;
+        const incomingMins = sampleBaseline.totalIncomingMinutes;
+        const outgoingShare = sampleOp?.outgoingShare ?? 0;
+        const incomingShare = sampleOp?.incomingShare ?? 0;
+        const incomingRevenueRate = sampleOp?.incomingRevenueRate ?? 0;
+        const outgoingCostRate = sampleOp?.outgoingCostRate ?? 0;
+        const outgoingRevenueRate = sampleOp?.outgoingRevenueRate ?? sampleBaseline.outgoingRevenueRate;
+
+        const allocatedOutMins = outgoingMins * (outgoingShare / 100);
+        const allocatedIncMins = incomingMins * (incomingShare / 100);
+        const incomingRevenue = allocatedIncMins * incomingRevenueRate;
+        const subscriberRevenue = allocatedOutMins * outgoingRevenueRate;
+        const totalRevenue = incomingRevenue + subscriberRevenue;
+        const totalWholesaleCost = allocatedOutMins * outgoingCostRate;
+        const netProfit = totalRevenue - totalWholesaleCost;
+        const profitMarginPct = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
+
+        return {
+          operatorName: op.operatorName,
+          provenance: 'SAMPLE_PREVIEW',
+          isSaved: false,
+          outgoingMins,
+          incomingMins,
+          outgoingShare,
+          incomingShare,
+          incomingRevenueRate,
+          outgoingCostRate,
+          outgoingRevenueRate,
+          allocatedOutMins,
+          allocatedIncMins,
+          incomingRevenue,
+          subscriberRevenue,
+          totalRevenue,
+          totalWholesaleCost,
+          netProfit,
+          profitMarginPct
+        };
       }
 
-      const allocatedOutMins = outgoingMins * (outgoingShare / 100);
-      const allocatedIncMins = incomingMins * (incomingShare / 100);
-
-      const incomingRevenue = allocatedIncMins * incomingRevenueRate;
-      const subscriberRevenue = allocatedOutMins * outgoingRevenueRate;
-      const totalRevenue = incomingRevenue + subscriberRevenue;
-      const totalWholesaleCost = allocatedOutMins * outgoingCostRate;
-      const netProfit = totalRevenue - totalWholesaleCost;
-      const profitMarginPct = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
-
+      missingCount++;
       return {
         operatorName: op.operatorName,
-        isSaved,
-        outgoingMins,
-        incomingMins,
-        outgoingShare,
-        incomingShare,
-        incomingRevenueRate,
-        outgoingCostRate,
-        outgoingRevenueRate,
-        allocatedOutMins,
-        allocatedIncMins,
-        incomingRevenue,
-        subscriberRevenue,
-        totalRevenue,
-        totalWholesaleCost,
-        netProfit,
-        profitMarginPct
+        provenance: 'MISSING',
+        isSaved: false,
+        outgoingMins: null,
+        incomingMins: null,
+        outgoingShare: null,
+        incomingShare: null,
+        incomingRevenueRate: null,
+        outgoingCostRate: null,
+        outgoingRevenueRate: null,
+        allocatedOutMins: null,
+        allocatedIncMins: null,
+        incomingRevenue: null,
+        subscriberRevenue: null,
+        totalRevenue: null,
+        totalWholesaleCost: null,
+        netProfit: null,
+        profitMarginPct: null
       };
     });
 
-    countryTotalOutgoingMins = operatorRows.reduce((acc, r) => acc + r.allocatedOutMins, 0);
-    countryTotalIncomingMins = operatorRows.reduce((acc, r) => acc + r.allocatedIncMins, 0);
-    countryTotalIncomingRev = operatorRows.reduce((acc, r) => acc + r.incomingRevenue, 0);
-    countryTotalSubscriberRev = operatorRows.reduce((acc, r) => acc + r.subscriberRevenue, 0);
+    hasMixedBaselines = baselineSignatures.size > 1;
+
+    // Country summary aggregates ONLY rows with data (saved simulations; never silently includes sample data unless toggle is ON)
+    const rowsToAggregate = showSamplePreview
+      ? operatorRows.filter(r => r.provenance !== 'MISSING')
+      : operatorRows.filter(r => r.provenance === 'SAVED_SIMULATION');
+
+    countryTotalOutgoingMins = rowsToAggregate.reduce((acc, r) => acc + (r.allocatedOutMins || 0), 0);
+    countryTotalIncomingMins = rowsToAggregate.reduce((acc, r) => acc + (r.allocatedIncMins || 0), 0);
+    countryTotalIncomingRev = rowsToAggregate.reduce((acc, r) => acc + (r.incomingRevenue || 0), 0);
+    countryTotalSubscriberRev = rowsToAggregate.reduce((acc, r) => acc + (r.subscriberRevenue || 0), 0);
     countryTotalRev = countryTotalIncomingRev + countryTotalSubscriberRev;
-    countryTotalCost = operatorRows.reduce((acc, r) => acc + r.totalWholesaleCost, 0);
+    countryTotalCost = rowsToAggregate.reduce((acc, r) => acc + (r.totalWholesaleCost || 0), 0);
     countryNetProfit = countryTotalRev - countryTotalCost;
     countryProfitMarginPct = countryTotalRev > 0 ? (countryNetProfit / countryTotalRev) * 100 : 0;
   }
@@ -259,6 +330,7 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
       <CarrierSimulationWorkspace
         selectedContext={selectedContext}
         onClearContext={onClearContext}
+        onOpenOptimisationStudio={onOpenOptimisationStudio}
       />
     );
   }
@@ -318,8 +390,8 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
                   onClick={() => setDropdownOpen(!dropdownOpen)}
                   className="w-full bg-white hover:bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-left text-sm font-semibold text-slate-800 flex items-center justify-between transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-2xs"
                 >
-                  <span className="font-extrabold text-slate-900">
-                    {selectedCountry ? selectedCountry.country : 'Select Country...'}
+                  <span className="font-bold text-[#071a38]">
+                    {selectedCountry ? `${getCountryFlag(selectedCountry.country)} ${selectedCountry.country}` : 'Select Country...'}
                   </span>
                   <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} />
                 </button>
@@ -354,7 +426,7 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
                                   : 'text-slate-700 hover:bg-slate-50'
                                 }`}
                             >
-                              <span>{c.country}</span>
+                              <span>{getCountryFlag(c.country)} {c.country}</span>
                               {isSelected && <Check className="w-3.5 h-3.5 text-blue-600" />}
                             </button>
                           );
@@ -463,21 +535,67 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
               </div>
 
               {selectedCountry && (
-                <button
-                  type="button"
-                  onClick={() => onSelectOperator(selectedCountry.country, 'Overall')}
-                  className="py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-2xs"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>Create Overall Simulation</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSamplePreview(prev => !prev)}
+                    className={`py-2 px-3 text-xs font-bold rounded-xl border transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs ${
+                      showSamplePreview
+                        ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                    title="Opt-in preview of deterministic sample baselines for unconfigured operators"
+                  >
+                    <FlaskConical className="w-3.5 h-3.5" />
+                    <span>{showSamplePreview ? 'Hide Sample Preview' : 'Preview Sample Data'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectOperator(selectedCountry.country, 'Overall')}
+                    className="py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-2xs"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>Create Overall Simulation</span>
+                  </button>
+                </div>
               )}
             </div>
+
+            {/* Data Provenance & Coverage Banner */}
+            {selectedCountry && (
+              <div className="space-y-2">
+                {showSamplePreview && samplePreviewCount > 0 ? (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs font-semibold text-amber-900 flex items-start gap-2">
+                    <FlaskConical className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Sample Preview Active:</strong> {savedCount} operator{savedCount !== 1 ? 's' : ''} showing saved simulations, and {samplePreviewCount} operator{samplePreviewCount !== 1 ? 's' : ''} showing deterministic <strong>SAMPLE</strong> demonstration figures (not saved &amp; not live traffic).
+                    </span>
+                  </div>
+                ) : missingCount > 0 ? (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                    <span>
+                      Showing <strong>{savedCount} of {selectedCountry.operators.length}</strong> operators with saved simulations. {missingCount} operator{missingCount !== 1 ? 's have' : ' has'} no commercial data configured yet — no sample values are silently blended.
+                    </span>
+                  </div>
+                ) : null}
+
+                {hasMixedBaselines && (
+                  <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-xs font-semibold text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Saved simulations in {selectedCountry.country} use different baseline traffic totals. Review individual operator minutes before comparing shares.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Present Distribution Data Table */}
             {!selectedCountry ? (
               <div className="p-8 text-center bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-500">
-                Please select a country to view Present Distribution & Revenue Split.
+                Please select a country to view Present Distribution &amp; Revenue Split.
               </div>
             ) : (
               <div className="space-y-4">
@@ -486,6 +604,7 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
                     <thead className="bg-slate-50 text-slate-600 font-extrabold uppercase border-b border-slate-200 text-[10px]">
                       <tr>
                         <th className="p-2.5">Destination Operator</th>
+                        <th className="p-2.5 text-center">Status / Source</th>
                         <th className="p-2.5 text-center">Out Mins</th>
                         <th className="p-2.5 text-center">Inc Mins</th>
                         <th className="p-2.5 text-center">Out %</th>
@@ -498,43 +617,71 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-semibold text-[11px]">
                       {operatorRows.map((row, idx) => (
-                        <tr key={idx} className={`hover:bg-slate-50 transition-colors ${row.isSaved ? 'bg-emerald-50/20' : ''}`}>
+                        <tr
+                          key={idx}
+                          className={`hover:bg-slate-50 transition-colors ${
+                            row.provenance === 'SAVED_SIMULATION'
+                              ? 'bg-emerald-50/20'
+                              : row.provenance === 'SAMPLE_PREVIEW'
+                                ? 'bg-amber-50/30'
+                                : ''
+                          }`}
+                        >
                           <td className="p-2.5 font-extrabold text-slate-900">
                             {row.operatorName}
                           </td>
+                          <td className="p-2.5 text-center">
+                            {row.provenance === 'SAVED_SIMULATION' ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Saved Sim
+                              </span>
+                            ) : row.provenance === 'SAMPLE_PREVIEW' ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-300">
+                                Sample
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
+                                No Data
+                              </span>
+                            )}
+                          </td>
                           <td className="p-2.5 text-center text-blue-900 font-bold">
-                            {Math.round(row.allocatedOutMins).toLocaleString('en-US')}
+                            {row.allocatedOutMins !== null ? Math.round(row.allocatedOutMins).toLocaleString('en-US') : '—'}
                           </td>
                           <td className="p-2.5 text-center text-teal-900 font-bold">
-                            {Math.round(row.allocatedIncMins).toLocaleString('en-US')}
+                            {row.allocatedIncMins !== null ? Math.round(row.allocatedIncMins).toLocaleString('en-US') : '—'}
                           </td>
                           <td className="p-2.5 text-center font-bold text-blue-700">
-                            {row.outgoingShare}%
+                            {row.outgoingShare !== null ? `${row.outgoingShare}%` : '—'}
                           </td>
                           <td className="p-2.5 text-center font-bold text-teal-700">
-                            {row.incomingShare}%
+                            {row.incomingShare !== null ? `${row.incomingShare}%` : '—'}
                           </td>
                           <td className="p-2.5 text-right text-slate-800">
-                            ${row.incomingRevenueRate.toFixed(2)}/m
+                            {row.incomingRevenueRate !== null ? `$${row.incomingRevenueRate.toFixed(2)}/m` : '—'}
                           </td>
                           <td className="p-2.5 text-right text-rose-700">
-                            ${row.outgoingCostRate.toFixed(2)}/m
+                            {row.outgoingCostRate !== null ? `$${row.outgoingCostRate.toFixed(2)}/m` : '—'}
                           </td>
                           <td className="p-2.5 text-right text-slate-800">
-                            ${row.outgoingRevenueRate.toFixed(2)}/m
+                            {row.outgoingRevenueRate !== null ? `$${row.outgoingRevenueRate.toFixed(2)}/m` : '—'}
                           </td>
                           <td className="p-2.5 text-right">
-                            <div className="space-y-0.5">
-                              <div className="font-extrabold text-emerald-700">
-                                Profit: ${row.netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            {row.netProfit !== null && row.profitMarginPct !== null && row.totalRevenue !== null && row.totalWholesaleCost !== null ? (
+                              <div className="space-y-0.5">
+                                <div className={`font-extrabold ${row.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                  Profit: ${row.netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  Margin: <span className="font-bold text-slate-800">{row.profitMarginPct.toFixed(2)}%</span>
+                                </div>
+                                <div className="text-[9px] text-slate-400">
+                                  Rev: ${row.totalRevenue.toLocaleString('en-US', { maximumFractionDigits: 0 })} | Cost: ${row.totalWholesaleCost.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                                </div>
                               </div>
-                              <div className="text-[10px] text-slate-500">
-                                Margin: <span className="font-bold text-slate-800">{row.profitMarginPct.toFixed(2)}%</span>
-                              </div>
-                              <div className="text-[9px] text-slate-400">
-                                Rev: ${row.totalRevenue.toLocaleString('en-US', { maximumFractionDigits: 0 })} | Cost: ${row.totalWholesaleCost.toLocaleString('en-US', { maximumFractionDigits: 0 })}
-                              </div>
-                            </div>
+                            ) : (
+                              <span className="text-[10px] font-medium text-slate-400 italic">Not configured</span>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -558,9 +705,29 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
                     Overall Country Wholesale Summary
                   </h3>
                 </div>
+                <span className={`text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+                  showSamplePreview && samplePreviewCount > 0
+                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                    : savedCount > 0
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-500 border-slate-200'
+                }`}>
+                  {showSamplePreview && samplePreviewCount > 0
+                    ? `Mixed: ${savedCount} Saved + ${samplePreviewCount} Sample`
+                    : savedCount > 0
+                      ? `Saved Simulations (${savedCount}/${selectedCountry.operators.length})`
+                      : 'No Saved Data'}
+                </span>
               </div>
 
-              {/* Aggregated KPI Cards Grid */}
+              {!showSamplePreview && savedCount === 0 ? (
+                <div className="p-6 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1">
+                  <p className="text-xs font-bold text-slate-700">No saved commercial simulations for {selectedCountry.country} yet.</p>
+                  <p className="text-[11px] text-slate-500">
+                    Click &ldquo;Go to Simulation&rdquo; on an operator to configure and save real commercial figures, or toggle &ldquo;Preview Sample Data&rdquo; for demonstration figures.
+                  </p>
+                </div>
+              ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-3.5 space-y-1">
                   <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider block">
@@ -634,6 +801,7 @@ export const OperatorsView: React.FC<OperatorsViewProps> = ({
                   </span>
                 </div>
               </div>
+              )}
             </div>
           )}
         </div>

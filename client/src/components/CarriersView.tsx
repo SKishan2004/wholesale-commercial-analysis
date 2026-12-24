@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Globe, ArrowRight, MapPin, Building2 } from 'lucide-react';
+import { Globe, ArrowRight, MapPin, Lock, Info } from 'lucide-react';
 import { MnoOperator, MnoCountry } from './OperatorsView';
 
 export interface MnoRoute {
@@ -27,11 +27,10 @@ interface CarriersViewProps {
 
 export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulation }) => {
   const [countries, setCountries] = useState<MnoCountry[]>([]);
-  const [selectedSourceCountry, setSelectedSourceCountry] = useState<string>('Saudi Arabia');
+  const FIXED_SOURCE_COUNTRY = 'Saudi Arabia';
   const [selectedDestCountry, setSelectedDestCountry] = useState<string>('Malaysia');
   const [activeCustomRoute, setActiveCustomRoute] = useState<MnoRoute | null>(null);
 
-  const [selectedSourceOpIndex, setSelectedSourceOpIndex] = useState<number>(0);
   const [selectedDestOpIndex, setSelectedDestOpIndex] = useState<number>(0);
 
   const [loading, setLoading] = useState<boolean>(true);
@@ -53,8 +52,8 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
           setCountries(sorted);
         }
 
-        // Fetch initial route pair (Saudi Arabia -> Malaysia)
-        fetchPairRoute('Saudi Arabia', 'Malaysia');
+        // Fetch initial route pair (Fixed Source: Saudi Arabia / Mobily -> Malaysia)
+        fetchPairRoute(FIXED_SOURCE_COUNTRY, 'Malaysia');
       } catch (err: any) {
         console.error('Error loading country data:', err);
         setErrorMsg('Failed to load country carrier data from server.');
@@ -66,7 +65,7 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
     fetchCountries();
   }, []);
 
-  // Fetch route pair on selection change
+  // Fetch route pair on destination selection change (source always fixed to Saudi Arabia / Mobily)
   const fetchPairRoute = async (source: string, dest: string) => {
     setConnecting(true);
     try {
@@ -74,7 +73,6 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
       const data = await res.json();
       if (data.route) {
         setActiveCustomRoute(data.route);
-        setSelectedSourceOpIndex(0);
         setSelectedDestOpIndex(0);
       }
     } catch (err) {
@@ -84,17 +82,15 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
     }
   };
 
-  const handleSourceChange = (src: string) => {
-    setSelectedSourceCountry(src);
-    fetchPairRoute(src, selectedDestCountry);
-  };
-
   const handleDestChange = (dest: string) => {
     setSelectedDestCountry(dest);
-    fetchPairRoute(selectedSourceCountry, dest);
+    fetchPairRoute(FIXED_SOURCE_COUNTRY, dest);
   };
 
-  const selectedSourceOp = activeCustomRoute?.sourceOperators[selectedSourceOpIndex] || activeCustomRoute?.sourceOperators[0];
+  const mobilySourceOp: MnoOperator =
+    activeCustomRoute?.sourceOperators.find(op => op.operatorName.toLowerCase().includes('mobily')) || {
+      operatorName: 'Mobily'
+    };
   const selectedDestOp = activeCustomRoute?.destinationOperators[selectedDestOpIndex] || activeCustomRoute?.destinationOperators[0];
 
   if (loading) {
@@ -109,24 +105,24 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="bg-slate-900 text-white rounded-2xl p-6 shadow-md border border-slate-800">
+      <div className="bg-white rounded-2xl p-6 shadow-[0_1px_2px_rgba(15,41,66,0.04)] border border-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 text-blue-300 text-xs font-bold border border-blue-500/30 mb-2">
+            <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-bold border border-blue-200 mb-2">
               <Globe className="w-3.5 h-3.5" /> Carrier Roaming Corridor Analysis
             </div>
-            <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-              Carrier & Route Connectivity Matrix
+            <h2 className="text-lg font-bold tracking-tight text-[#0f2942] flex items-center gap-2">
+              Carrier &amp; Route Connectivity Matrix
             </h2>
-            <p className="text-xs text-slate-300 mt-1">
-              Select Source and Destination countries to compare operators and launch commercial simulation.
+            <p className="text-xs text-slate-500 mt-0.5">
+              Fixed source operator: Mobily (Saudi Arabia). Select a destination country and operator to inspect market context and launch a simulation.
             </p>
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="bg-slate-800 px-4 py-2 rounded-xl border border-slate-700 text-center">
-              <span className="block text-lg font-black text-blue-400">{countries.length}</span>
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Countries</span>
+            <div className="bg-slate-50 px-4 py-2 rounded-xl border border-slate-200 text-center">
+              <span className="block text-lg font-bold text-[#0f2942] tabular-nums">{countries.length}</span>
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Countries</span>
             </div>
           </div>
         </div>
@@ -138,6 +134,13 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
         </div>
       )}
 
+      <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-start gap-2.5">
+        <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+        <span>
+          <strong>Reference Data Notice:</strong> Operator market metadata below (subscribers, market share, 5G penetration) is loaded from the static workbook <code>Global_Telecom_MNO_Verified.xlsx</code>. It does not represent live traffic minutes, wholesale rates, or billing feeds.
+        </span>
+      </div>
+
       {/* CROSS-COUNTRY ROUTE SELECTOR BAR */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
@@ -147,23 +150,16 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
               Route Corridor Selector
             </h3>
             <p className="text-xs text-slate-500">
-              Select Source and Destination countries to view operators and launch simulation.
+              Mobily (Saudi Arabia) is locked as the fixed source operator. Choose any destination market below.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {/* Source Country Selector (Alphabetical) */}
-            <div className="flex items-center gap-2">
+            {/* Fixed Source Operator Indicator */}
+            <div className="flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2">
+              <Lock className="w-3.5 h-3.5 text-slate-500" />
               <span className="text-xs font-bold text-slate-600">Source:</span>
-              <select
-                value={selectedSourceCountry}
-                onChange={(e) => handleSourceChange(e.target.value)}
-                className="py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
-              >
-                {countries.map(c => (
-                  <option key={c.country} value={c.country}>{c.country}</option>
-                ))}
-              </select>
+              <span className="text-xs font-extrabold text-blue-900">Mobily (Saudi Arabia)</span>
             </div>
 
             <ArrowRight className="w-4 h-4 text-slate-400 hidden sm:block" />
@@ -188,72 +184,57 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
         {connecting ? (
           <div className="p-8 text-center text-slate-500 text-xs font-semibold">
             <div className="inline-block animate-spin rounded-full h-5 w-5 border-2 border-blue-600 border-t-transparent mb-2"></div>
-            <p>Loading operators for {selectedSourceCountry} ➔ {selectedDestCountry}...</p>
+            <p>Loading operators for Mobily (Saudi Arabia) ➔ {selectedDestCountry}...</p>
           </div>
         ) : activeCustomRoute ? (
           <div className="space-y-6">
             
-            {/* SIDE-BY-SIDE PANELS (SOURCE vs DESTINATION OPERATORS) */}
+            {/* SIDE-BY-SIDE PANELS (FIXED MOBILY SOURCE vs DESTINATION OPERATORS) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
               
-              {/* LEFT PANEL: SOURCE OPERATORS */}
+              {/* LEFT PANEL: FIXED SOURCE OPERATOR (MOBILY, SAUDI ARABIA) */}
               <div className="bg-slate-50/60 border border-slate-200 rounded-2xl p-4 space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                   <div className="flex items-center gap-2">
                     <MapPin className="w-4 h-4 text-blue-600" />
                     <h4 className="text-sm font-bold text-slate-900">
-                      {activeCustomRoute.sourceCountry} Operators ({activeCustomRoute.sourceOperators.length})
+                      Mobily — Saudi Arabia
                     </h4>
                   </div>
-                  <span className="text-[10px] font-bold bg-blue-600 text-white px-2.5 py-0.5 rounded-md">
-                    Source
+                  <span className="text-[10px] font-bold bg-blue-600 text-white px-2.5 py-0.5 rounded-md inline-flex items-center gap-1">
+                    <Lock className="w-2.5 h-2.5" /> Fixed Source
                   </span>
                 </div>
 
-                <div className="space-y-3">
-                  {activeCustomRoute.sourceOperators.map((op, idx) => {
-                    const isSelectedOp = selectedSourceOpIndex === idx;
-                    return (
-                      <div
-                        key={idx}
-                        onClick={() => setSelectedSourceOpIndex(idx)}
-                        className={`p-4 rounded-xl border transition-all cursor-pointer space-y-2 ${
-                          isSelectedOp
-                            ? 'bg-white border-blue-500 ring-2 ring-blue-500/20 shadow-xs'
-                            : 'bg-white border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <h5 className="text-xs font-bold text-slate-900">{op.operatorName}</h5>
-                            {isSelectedOp && (
-                              <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
-                                Selected Source
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-md">
-                            {op.marketShare} Share
-                          </span>
-                        </div>
+                <div className="p-4 rounded-xl border bg-white border-blue-500 ring-2 ring-blue-500/20 shadow-xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <h5 className="text-xs font-bold text-slate-900">{mobilySourceOp.operatorName}</h5>
+                      <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
+                        Fixed Source Operator
+                      </span>
+                    </div>
+                    {mobilySourceOp.marketShare && (
+                      <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-md">
+                        {mobilySourceOp.marketShare} Share
+                      </span>
+                    )}
+                  </div>
 
-                        <div className="grid grid-cols-3 gap-2 text-xs pt-1">
-                          <div>
-                            <span className="text-[10px] text-slate-400 block font-medium">Subscribers</span>
-                            <span className="font-bold text-slate-800">{op.subBase ? `${op.subBase} mln` : 'N/A'}</span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] text-slate-400 block font-medium">5G Penetration</span>
-                            <span className="font-bold text-indigo-600">{op.fiveGPenetration || 'N/A'}</span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] text-slate-400 block font-medium">Sub Growth</span>
-                            <span className="font-bold text-emerald-600">{op.subscriberGrowth || 'N/A'}</span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  <div className="grid grid-cols-3 gap-2 text-xs pt-1">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block font-medium">Subscribers</span>
+                      <span className="font-bold text-slate-800">{mobilySourceOp.subBase ? `${mobilySourceOp.subBase} mln` : 'N/A'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block font-medium">5G Penetration</span>
+                      <span className="font-bold text-indigo-600">{mobilySourceOp.fiveGPenetration || 'N/A'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block font-medium">Sub Growth</span>
+                      <span className="font-bold text-emerald-600">{mobilySourceOp.subscriberGrowth || 'N/A'}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -327,18 +308,18 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
             </div>
 
             {/* DEDICATED SELECTED PAIR SUMMARY & GO TO SIMULATION ACTION BAR */}
-            {selectedSourceOp && selectedDestOp && (
-              <div className="bg-slate-900 text-white rounded-2xl p-5 shadow-md flex flex-wrap items-center justify-between gap-4 border border-slate-800">
+            {selectedDestOp && (
+              <div className="bg-blue-50/70 rounded-2xl p-5 shadow-[0_1px_2px_rgba(15,41,66,0.04)] flex flex-wrap items-center justify-between gap-4 border border-blue-200">
                 <div>
-                  <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block">
+                  <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider block">
                     Selected Route Corridor Pair
                   </span>
-                  <h4 className="text-sm font-extrabold text-white flex items-center gap-2 mt-1">
-                    <span className="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-xs font-bold">
-                      {selectedSourceOp.operatorName} ({activeCustomRoute.sourceCountry})
+                  <h4 className="text-sm font-bold text-[#0f2942] flex flex-wrap items-center gap-2 mt-1">
+                    <span className="bg-[#0f2942] text-white px-2.5 py-1 rounded-lg text-xs font-bold">
+                      Mobily (Saudi Arabia)
                     </span>
                     <ArrowRight className="w-4 h-4 text-slate-400" />
-                    <span className="bg-indigo-600 text-white px-2.5 py-1 rounded-lg text-xs font-bold">
+                    <span className="bg-white text-[#0f2942] border border-blue-200 px-2.5 py-1 rounded-lg text-xs font-bold">
                       {selectedDestOp.operatorName} ({activeCustomRoute.destinationCountry})
                     </span>
                   </h4>
@@ -347,15 +328,15 @@ export const CarriersView: React.FC<CarriersViewProps> = ({ onSelectRouteSimulat
                 <button
                   onClick={() =>
                     onSelectRouteSimulation({
-                      country: activeCustomRoute.sourceCountry,
-                      operator: selectedSourceOp.operatorName,
+                      country: FIXED_SOURCE_COUNTRY,
+                      operator: 'Mobily',
                       destinationCountry: activeCustomRoute.destinationCountry,
                       carrier: selectedDestOp.operatorName,
-                      sourceOperatorData: selectedSourceOp,
+                      sourceOperatorData: mobilySourceOp,
                       destOperatorData: selectedDestOp
                     })
                   }
-                  className="py-2.5 px-6 bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-xs rounded-xl shadow transition-all flex items-center gap-2 cursor-pointer"
+                  className="py-2.5 px-5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
                 >
                   <span>Go to Simulation</span>
                   <ArrowRight className="w-4 h-4" />

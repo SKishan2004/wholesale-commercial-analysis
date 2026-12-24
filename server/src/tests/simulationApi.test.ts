@@ -193,4 +193,62 @@ describe('Phase 1 - Carrier Allocation & Simulation Integration Tests', () => {
     const historicalRecordCountAfter = await prisma.trafficCommercialRecord.count();
     expect(historicalRecordCountAfter).toBe(historicalRecordCountBefore);
   });
+
+  it('14. Test that GET getAllSimulations is strictly read-only and never deletes incomplete rows', async () => {
+    const legacy = await prisma.commercialSimulation.create({
+      data: {
+        name: 'Legacy Unknown Market Row',
+        sourceOperator: 'Mobily',
+        destinationCountry: null,
+        destinationOperator: null,
+        outgoingMinutes: 0,
+        incomingMinutes: 0,
+        outgoingRevenueRate: 0,
+        isSaved: false
+      }
+    });
+
+    const sims = await getAllSimulations();
+    expect(sims.some(s => s.id === legacy.id)).toBe(true);
+
+    const stillInDb = await prisma.commercialSimulation.findUnique({ where: { id: legacy.id } });
+    expect(stillInDb).not.toBeNull();
+
+    // Clean up test row explicitly
+    await deleteSimulation(legacy.id);
+  });
+
+  it('15. Test that updateSimulation returns 404 instead of silently creating duplicates', async () => {
+    await expect(
+      updateSimulation('non-existent-id-check', {
+        name: 'Ghost Update',
+        outgoingMinutes: 1000,
+        incomingMinutes: 2000,
+        outgoingRevenueRate: 0.5,
+        carriers: []
+      })
+    ).rejects.toThrow();
+  });
+
+  it('16. Test that createSimulation preserves explicit 0 minutes and rates without inventing defaults', async () => {
+    const zeroSim = await createSimulation({
+      name: 'Explicit Zero Draft',
+      sourceOperator: 'Mobily',
+      destinationCountry: 'TESTLAND',
+      destinationOperator: 'TestOp Zero',
+      outgoingMinutes: 0,
+      incomingMinutes: 0,
+      outgoingRevenueRate: 0,
+      isSaved: false,
+      carriers: []
+    });
+
+    expect(zeroSim.outgoingMinutes).toBe(0);
+    expect(zeroSim.incomingMinutes).toBe(0);
+    expect(zeroSim.outgoingRevenueRate).toBe(0);
+    expect(zeroSim.carrierResults.length).toBe(0);
+    expect(zeroSim.dataProvenance).toBe('MANUAL');
+
+    await deleteSimulation(zeroSim.id!);
+  });
 });

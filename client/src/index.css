@@ -2,77 +2,105 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --surface-canvas: #eaeff5;
+  --surface-card: #ffffff;
+  --brand-navy-deep: #071a38;
+  --brand-navy: #0b2347;
+  --brand-blue: #0044b8;
+  --brand-steel: #0369a1;
+  --financial-green: #067647;
+  --financial-red: #b42318;
+  --status-amber: #b54708;
+  --border-sharp: #c9d4e3;
+}
+
 @layer base {
   html {
     color-scheme: light;
+    font-family: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
   }
 
   body {
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    background-color: #f8fafc;
-    color: #0f172a;
-    overflow-x: hidden;
+    font-family: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+    background-color: #eaeff5;
+    color: #071a38;
+    font-size: 13px;
   }
 
-  /* Light mode date picker & native input overrides */
+  .tabular-nums {
+    font-family: 'IBM Plex Mono', 'Consolas', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Enforce crisp corporate straight edges globally across cards/controls */
+  button,
+  input,
+  select,
+  textarea {
+    font-family: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  }
+
   input[type="date"],
   input[type="datetime-local"],
   input[type="number"],
   input[type="text"],
+  input[type="email"],
+  input[type="password"],
   select {
     color-scheme: light;
     background-color: #ffffff;
-    color: #0f172a;
+    color: #071a38;
   }
 
   select option {
     background-color: #ffffff;
-    color: #0f172a;
+    color: #071a38;
   }
 }
 
-/* Light Theme Card & Panel Utilities */
+/* Override overly curved utility classes across legacy views for cohesive crisp look */
+.rounded-2xl,
+.rounded-xl {
+  border-radius: 2px !important;
+}
+.rounded-lg,
+.rounded-md {
+  border-radius: 2px !important;
+}
+.rounded-full {
+  border-radius: 2px !important;
+}
+
+/* Sharp Enterprise Card Utility */
 .card-panel {
   background-color: #ffffff;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
+  border: 1px solid #c9d4e3;
+  box-shadow: none;
 }
 
-/* Skeleton Loading Shimmer for Light Theme */
+/* Skeleton Loading Shimmer */
 @keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-
-  100% {
-    background-position: 200% 0;
-  }
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
 }
-
 .skeleton-shimmer {
-  background: linear-gradient(90deg,
-      #f1f5f9 25%,
-      #e2e8f0 37%,
-      #f1f5f9 63%);
+  background: linear-gradient(90deg, #e2e8f0 25%, #cbd5e1 37%, #e2e8f0 63%);
   background-size: 200% 100%;
   animation: shimmer 1.5s infinite;
 }
 
-/* Custom Scrollbars for Light Theme */
+/* Crisp Minimal Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-
 ::-webkit-scrollbar-track {
-  background: #f1f5f9;
+  background: #e2e8f0;
 }
-
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 3px;
+  background: #8fa3bd;
 }
-
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #0044b8;
 }

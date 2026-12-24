@@ -54,12 +54,13 @@ export async function getFinalScenario(): Promise<FinalScenarioOutput> {
     }
   });
 
-  // Seed default if empty
+  // Seed default sample template only if empty (marked explicitly as SAMPLE provenance)
+  const isDefaultTemplate = !finalRec;
   if (!finalRec) {
     finalRec = await prisma.finalCommercialScenario.create({
       data: {
         name: DEFAULT_FINAL_SCENARIO.name,
-        description: DEFAULT_FINAL_SCENARIO.description,
+        description: `${DEFAULT_FINAL_SCENARIO.description} (Sample Template)`,
         outgoingMinutes: DEFAULT_FINAL_SCENARIO.outgoingMinutes,
         incomingMinutes: DEFAULT_FINAL_SCENARIO.incomingMinutes,
         outgoingRevenueRate: DEFAULT_FINAL_SCENARIO.outgoingRevenueRate,
@@ -106,9 +107,15 @@ export async function getFinalScenario(): Promise<FinalScenarioOutput> {
     calculateScenarioVariance(finalOutput, sim)
   );
 
+  const looksLikeSampleTemplate =
+    isDefaultTemplate ||
+    (!finalRec.sourceSimulationId && (finalRec.description || '').includes('(Sample Template)'));
+
   return {
     ...finalOutput,
     sourceSimulationId: finalRec.sourceSimulationId || undefined,
+    dataProvenance: looksLikeSampleTemplate ? 'SAMPLE' : 'SIMULATED',
+    isDefaultTemplate: looksLikeSampleTemplate,
     variances
   };
 }
@@ -130,7 +137,7 @@ export async function updateFinalScenario(
       });
     }
 
-    const carriers = data.carriers || DEFAULT_FINAL_SCENARIO.carriers;
+    const carriers = Array.isArray(data.carriers) ? data.carriers : [];
 
     if (finalId) {
       return await tx.finalCommercialScenario.update({
@@ -139,9 +146,9 @@ export async function updateFinalScenario(
           name: data.name?.trim() || 'Final Commercial Scenario',
           description: data.description || 'Consolidated final carrier allocation decision',
           sourceSimulationId: data.sourceSimulationId || null,
-          outgoingMinutes: Number(data.outgoingMinutes || 100000),
-          incomingMinutes: Number(data.incomingMinutes || 200000),
-          outgoingRevenueRate: Number(data.outgoingRevenueRate || 1.0),
+          outgoingMinutes: Number(data.outgoingMinutes ?? 0),
+          incomingMinutes: Number(data.incomingMinutes ?? 0),
+          outgoingRevenueRate: Number(data.outgoingRevenueRate ?? 0),
           carriers: {
             create: carriers.map(c => ({
               carrierName: c.carrierName || 'Carrier',
@@ -164,9 +171,9 @@ export async function updateFinalScenario(
           name: data.name?.trim() || 'Final Commercial Scenario',
           description: data.description || 'Consolidated final carrier allocation decision',
           sourceSimulationId: data.sourceSimulationId || null,
-          outgoingMinutes: Number(data.outgoingMinutes || 100000),
-          incomingMinutes: Number(data.incomingMinutes || 200000),
-          outgoingRevenueRate: Number(data.outgoingRevenueRate || 1.0),
+          outgoingMinutes: Number(data.outgoingMinutes ?? 0),
+          incomingMinutes: Number(data.incomingMinutes ?? 0),
+          outgoingRevenueRate: Number(data.outgoingRevenueRate ?? 0),
           carriers: {
             create: carriers.map(c => ({
               carrierName: c.carrierName || 'Carrier',

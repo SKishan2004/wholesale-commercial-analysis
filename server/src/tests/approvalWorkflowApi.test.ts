@@ -1,13 +1,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../db/prismaClient';
 import {
   getAllApprovedDecisions,
   getApprovedDecisionById,
   approveFinalScenario
 } from '../services/approvalRepository';
 import { updateFinalScenario, getFinalScenario } from '../services/finalScenarioRepository';
-
-const prisma = new PrismaClient();
 
 describe('Phase 3 - Approval Workflow Integration Tests', () => {
   beforeAll(async () => {

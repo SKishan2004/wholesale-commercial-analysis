@@ -1,11 +1,15 @@
-import { prisma } from '../db/prismaClient';
+import { prisma, getDatabaseProviderLabel } from '../db/prismaClient';
 import path from 'path';
 import fs from 'fs';
 import { calculateCommercialPerformance } from '../calculation/calculationEngine';
 import { parseAndValidateExcel } from './excelParser';
+import { getDefaultReportingCurrency } from '../config/currencyConfig';
 
 // Configurable Server Storage Directory for Permanent Original Excel File Retention
-export const STORAGE_UPLOADS_DIR = path.join(__dirname, '../../storage/uploads');
+// Overridden by STORAGE_UPLOADS_DIR during isolated Vitest runs so dev uploads are never polluted.
+export const STORAGE_UPLOADS_DIR = process.env.STORAGE_UPLOADS_DIR
+  ? path.resolve(process.env.STORAGE_UPLOADS_DIR)
+  : path.join(__dirname, '../../storage/uploads');
 
 if (!fs.existsSync(STORAGE_UPLOADS_DIR)) {
   fs.mkdirSync(STORAGE_UPLOADS_DIR, { recursive: true });
@@ -168,7 +172,7 @@ export async function commitImportToDatabase(params: CommitImportParams) {
         grossProfit: calc.grossProfit,
         netProfit: calc.netProfit,
         profitMarginPct: calc.profitMarginPct,
-        currency: raw.currency || 'USD'
+        currency: raw.currency || getDefaultReportingCurrency()
       });
     }
 
@@ -221,7 +225,7 @@ export async function seedDatabaseIfEmpty() {
       replaceExisting: false,
       validRecords: parsed.records
     });
-    console.log(`✅ Seeded ${parsed.records.length} records into PostgreSQL database.`);
+    console.log(`✅ Seeded ${parsed.records.length} records into ${getDatabaseProviderLabel()} database.`);
   }
 }
 
@@ -230,7 +234,7 @@ export async function seedDatabaseIfEmpty() {
  */
 function buildPrismaWhereClause(query: any) {
   const { startDate, endDate, operator, carrier, customer, route, country, direction } = query;
-  const where: any = {};
+  const where: any = { isLatest: true };
 
   if (startDate || endDate) {
     where.recordDate = {};

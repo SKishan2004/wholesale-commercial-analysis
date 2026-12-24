@@ -1,0 +1,14 @@
+node_modules
+client/node_modules
+server/node_modules
+client/dist
+server/dist
+server/.env
+server/prisma/*.db
+server/prisma/*.db-journal
+server/backups
+server/storage/uploads
+server/src/tests/temp_uploads
+.git
+.gitignore
+*.log

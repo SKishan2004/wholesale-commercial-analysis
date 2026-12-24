@@ -1,4 +1,5 @@
 import { ApprovedDecisionRecord } from '../components/ApprovalHistoryWorkspace';
+import { escapeHtml } from './htmlEscape';
 
 /**
  * Generates and triggers PDF export/print for an approved commercial traffic allocation record.
@@ -25,10 +26,12 @@ export function exportApprovedDecisionToPdf(decision: ApprovedDecisionRecord) {
   const totalIncMins = decision.totals.totalIncomingTraffic.toLocaleString('en-US');
   const totalOutMins = decision.totals.totalOutgoingTraffic.toLocaleString('en-US');
 
+  const safeScenarioName = escapeHtml(decision.scenarioName);
+  const safeStatus = escapeHtml(decision.status);
   const carrierRowsHtml = (decision.carrierAllocations || []).map((c, idx) => `
     <tr>
       <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #0f172a;">
-        ${idx + 1}. ${c.carrierName}
+        ${idx + 1}. ${escapeHtml(c.carrierName)}
       </td>
       <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: bold; color: #0d9488;">
         ${c.incomingSharePct}%
@@ -59,7 +62,7 @@ export function exportApprovedDecisionToPdf(decision: ApprovedDecisionRecord) {
     <html lang="en">
     <head>
       <meta charset="UTF-8" />
-      <title>Traffic Allocation PDF Report - ${decision.scenarioName}</title>
+      <title>Traffic Allocation PDF Report - ${safeScenarioName}</title>
       <style>
         @page {
           size: A4 portrait;
@@ -245,15 +248,15 @@ export function exportApprovedDecisionToPdf(decision: ApprovedDecisionRecord) {
       <div class="meta-grid">
         <div class="meta-item">
           <span class="meta-label">Scenario Name</span>
-          <span class="meta-value">${decision.scenarioName}</span>
+          <span class="meta-value">${safeScenarioName}</span>
         </div>
         <div class="meta-item">
           <span class="meta-label">Approval Date & Time</span>
-          <span class="meta-value">${approvalDate}</span>
+          <span class="meta-value">${escapeHtml(approvalDate)}</span>
         </div>
         <div class="meta-item">
           <span class="meta-label">Decision Status</span>
-          <span class="meta-value" style="color: #059669;">Approved</span>
+          <span class="meta-value" style="color: #059669;">${safeStatus}</span>
         </div>
         <div class="meta-item">
           <span class="meta-label">Total Allocated Carriers</span>

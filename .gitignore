@@ -8,5 +8,8 @@ build/
 .vercel/
 *.db
 server/prisma/*.db
+server/prisma/*.db-journal
+server/backups/
 server/storage/uploads/
 server/src/tests/temp_test_files/
+server/src/tests/temp_uploads/

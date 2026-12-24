@@ -4,78 +4,56 @@ import {
   MultiCarrierSimulationInput,
   MultiCarrierSimulationOutput
 } from '../calculation/types';
-import { parseMnoExcel } from './mnoDataService';
+import { DEFAULT_SOURCE_OPERATOR } from '../config/currencyConfig';
 
 /**
- * Fetch all simulations from database.
+ * Non-destructive audit helper reporting legacy/incomplete simulation rows
+ * (without mutating or deleting anything).
+ */
+export async function auditInvalidSimulations() {
+  const incomplete = await prisma.commercialSimulation.findMany({
+    where: {
+      OR: [
+        { destinationOperator: null },
+        { destinationCountry: null },
+        { name: { contains: 'Unknown Market' } }
+      ]
+    },
+    select: {
+      id: true,
+      name: true,
+      destinationCountry: true,
+      destinationOperator: true,
+      isSaved: true
+    }
+  });
+  return { count: incomplete.length, records: incomplete };
+}
+
+/**
+ * Fetch all simulations from database (strictly READ-ONLY — never deletes rows).
  */
 export async function getAllSimulations(): Promise<MultiCarrierSimulationOutput[]> {
-  if (process.env.NODE_ENV !== 'test') {
-    try {
-      await prisma.commercialSimulation.deleteMany({
-        where: {
-          OR: [
-            { destinationOperator: null },
-            { destinationCountry: null },
-            { name: { contains: 'Unknown Market' } }
-          ]
-        }
-      });
-    } catch (err) {
-      console.error('Failed to clean invalid simulation records:', err);
-    }
-  }
-
-  let dbSimulations = await prisma.commercialSimulation.findMany({
+  const dbSimulations = await prisma.commercialSimulation.findMany({
     include: {
       carriers: {
         orderBy: { createdAt: 'asc' }
       }
     },
-    orderBy: { updatedAt: 'desc' }
+    orderBy: { createdAt: 'asc' }
   });
 
-  // Deduplicate by operator corridor (destinationCountry + destinationOperator) or name,
-  // keeping the most recently updated simulation for each operator corridor.
-  const seenKeys = new Set<string>();
-  const duplicateIdsToDelete: string[] = [];
-  const uniqueDbSimulations: typeof dbSimulations = [];
-
-  for (const sim of dbSimulations) {
-    const key = (sim.destinationCountry && sim.destinationOperator)
-      ? `${sim.destinationCountry.trim().toLowerCase()}::${sim.destinationOperator.trim().toLowerCase()}`
-      : sim.name.trim().toLowerCase();
-
-    if (seenKeys.has(key)) {
-      duplicateIdsToDelete.push(sim.id);
-    } else {
-      seenKeys.add(key);
-      uniqueDbSimulations.push(sim);
-    }
-  }
-
-  if (duplicateIdsToDelete.length > 0) {
-    try {
-      await prisma.commercialSimulation.deleteMany({
-        where: { id: { in: duplicateIdsToDelete } }
-      });
-      console.log(`Cleaned up ${duplicateIdsToDelete.length} duplicate simulation record(s).`);
-    } catch (err) {
-      console.error('Failed to delete duplicate simulation records:', err);
-    }
-  }
-
-  // Reverse so older creation comes first, preserving predictable tab ordering
-  return uniqueDbSimulations.reverse().map(sim => {
+  return dbSimulations.map(sim => {
     const input: MultiCarrierSimulationInput = {
       id: sim.id,
       name: sim.name,
       description: sim.description || '',
-      sourceOperator: sim.sourceOperator || 'Mobily',
+      sourceOperator: sim.sourceOperator || DEFAULT_SOURCE_OPERATOR,
       destinationCountry: sim.destinationCountry || undefined,
       destinationOperator: sim.destinationOperator || undefined,
       isSaved: sim.isSaved ?? false,
       isApproved: sim.isApproved ?? false,
+      dataProvenance: sim.isSaved ? 'SIMULATED' : 'MANUAL',
       outgoingMinutes: sim.outgoingMinutes,
       incomingMinutes: sim.incomingMinutes,
       outgoingRevenueRate: sim.outgoingRevenueRate,
@@ -88,7 +66,10 @@ export async function getAllSimulations(): Promise<MultiCarrierSimulationOutput[
         outgoingCostRate: c.outgoingCostRate
       }))
     };
-    return calculateMultiCarrierSimulation(input);
+    return {
+      ...calculateMultiCarrierSimulation(input),
+      dataProvenance: sim.isSaved ? 'SIMULATED' : 'MANUAL'
+    };
   });
 }
 
@@ -116,6 +97,7 @@ export async function getSimulationById(id: string): Promise<MultiCarrierSimulat
     destinationOperator: sim.destinationOperator || undefined,
     isSaved: sim.isSaved ?? false,
     isApproved: sim.isApproved ?? false,
+    dataProvenance: sim.isSaved ? 'SIMULATED' : 'MANUAL',
     outgoingMinutes: sim.outgoingMinutes,
     incomingMinutes: sim.incomingMinutes,
     outgoingRevenueRate: sim.outgoingRevenueRate,
@@ -170,54 +152,15 @@ export async function createSimulation(
   const count = await prisma.commercialSimulation.count();
   const nameToUse = simName || `Simulation ${count + 1}`;
   const description = data.description || '';
-  const sourceOperator = data.sourceOperator || 'Mobily';
+  const sourceOperator = data.sourceOperator || DEFAULT_SOURCE_OPERATOR;
   const isSaved = data.isSaved ?? false;
   const isApproved = data.isApproved ?? false;
-  const outgoingMinutes = data.outgoingMinutes !== undefined && data.outgoingMinutes !== null && Number(data.outgoingMinutes) > 0
-    ? Number(data.outgoingMinutes)
-    : 25000;
-  const incomingMinutes = data.incomingMinutes !== undefined && data.incomingMinutes !== null && Number(data.incomingMinutes) > 0
-    ? Number(data.incomingMinutes)
-    : 35000;
-  const outgoingRevenueRate = data.outgoingRevenueRate !== undefined && data.outgoingRevenueRate !== null && Number(data.outgoingRevenueRate) > 0
-    ? Number(data.outgoingRevenueRate)
-    : 0.50;
+  // Never silently substitute fabricated minutes or rates when caller passes 0 or omits fields
+  const outgoingMinutes = Number(data.outgoingMinutes ?? 0);
+  const incomingMinutes = Number(data.incomingMinutes ?? 0);
+  const outgoingRevenueRate = Number(data.outgoingRevenueRate ?? 0);
 
-  let carriers = data.carriers && data.carriers.length > 0 ? data.carriers : [];
-
-  if (carriers.length === 0 && destinationOperator === 'Overall' && destinationCountry) {
-    try {
-      const countries = await parseMnoExcel();
-      const matchedCountry = countries.find(c => c.country.toLowerCase() === destinationCountry.toLowerCase());
-      if (matchedCountry && matchedCountry.operators.length > 0) {
-        const opCount = matchedCountry.operators.length;
-        const equalShare = Math.floor(100 / opCount);
-        const remainder = 100 - (equalShare * opCount);
-        carriers = matchedCountry.operators.map((op, idx) => ({
-          carrierName: op.operatorName,
-          outgoingShare: idx === 0 ? equalShare + remainder : equalShare,
-          incomingShare: idx === 0 ? equalShare + remainder : equalShare,
-          incomingRevenueRate: 0.50,
-          outgoingCostRate: 0.70
-        }));
-      }
-    } catch (err) {
-      console.error('Failed to resolve MNO operators for overall simulation in backend:', err);
-    }
-  }
-
-  if (carriers.length === 0) {
-    const defaultCarrierName = destinationOperator && destinationOperator !== 'Overall' ? destinationOperator : 'Mobily';
-    carriers = [
-      {
-        carrierName: defaultCarrierName,
-        outgoingShare: 100,
-        incomingShare: 100,
-        incomingRevenueRate: 0.50,
-        outgoingCostRate: 0.70
-      }
-    ];
-  }
+  const carriers = Array.isArray(data.carriers) ? data.carriers : [];
 
   const newSim = await prisma.commercialSimulation.create({
     data: {
@@ -257,6 +200,7 @@ export async function createSimulation(
     destinationOperator: newSim.destinationOperator || undefined,
     isSaved: newSim.isSaved ?? false,
     isApproved: newSim.isApproved ?? false,
+    dataProvenance: data.dataProvenance ?? (newSim.isSaved ? 'SIMULATED' : 'MANUAL'),
     outgoingMinutes: newSim.outgoingMinutes,
     incomingMinutes: newSim.incomingMinutes,
     outgoingRevenueRate: newSim.outgoingRevenueRate,
@@ -282,58 +226,50 @@ export async function updateSimulation(
 ): Promise<MultiCarrierSimulationOutput> {
   const existing = await prisma.commercialSimulation.findUnique({ where: { id } });
   if (!existing) {
-    return createSimulation(data);
+    const notFoundErr: any = new Error(`Simulation "${id}" not found.`);
+    notFoundErr.statusCode = 404;
+    throw notFoundErr;
   }
 
-  let updatedSim: any = null;
-  try {
-    updatedSim = await prisma.$transaction(async (tx) => {
-      // Delete existing carriers for this simulation
-      await tx.simulationCarrierInput.deleteMany({
-        where: { simulationId: id }
-      });
-
-      const carriers = data.carriers || [];
-
-      // Update parent simulation record and recreate carrier records
-      return await tx.commercialSimulation.update({
-        where: { id },
-        data: {
-          name: data.name?.trim() || existing.name,
-          description: data.description !== undefined ? data.description : existing.description,
-          sourceOperator: data.sourceOperator || existing.sourceOperator || 'Mobily',
-          destinationCountry: data.destinationCountry !== undefined ? data.destinationCountry : existing.destinationCountry,
-          destinationOperator: data.destinationOperator !== undefined ? data.destinationOperator : existing.destinationOperator,
-          isSaved: data.isSaved !== undefined ? data.isSaved : existing.isSaved,
-          isApproved: data.isApproved !== undefined ? data.isApproved : existing.isApproved,
-          outgoingMinutes: Number(data.outgoingMinutes ?? existing.outgoingMinutes),
-          incomingMinutes: Number(data.incomingMinutes ?? existing.incomingMinutes),
-          outgoingRevenueRate: Number(data.outgoingRevenueRate ?? existing.outgoingRevenueRate),
-          carriers: {
-            create: carriers.map(c => ({
-              carrierName: c.carrierName || 'Carrier',
-              outgoingShare: Number(c.outgoingShare || 0),
-              incomingShare: Number(c.incomingShare || 0),
-              incomingRevenueRate: Number(c.incomingRevenueRate || 0),
-              outgoingCostRate: Number(c.outgoingCostRate || 0)
-            }))
-          }
-        },
-        include: {
-          carriers: {
-            orderBy: { createdAt: 'asc' }
-          }
-        }
-      });
+  const updatedSim = await prisma.$transaction(async (tx) => {
+    // Delete existing carriers for this simulation
+    await tx.simulationCarrierInput.deleteMany({
+      where: { simulationId: id }
     });
-  } catch (err) {
-    console.error(`Update transaction error for simulation ${id}, creating new:`, err);
-    return createSimulation(data);
-  }
 
-  if (!updatedSim) {
-    return createSimulation(data);
-  }
+    const carriers = data.carriers || [];
+
+    // Update parent simulation record and recreate carrier records
+    return await tx.commercialSimulation.update({
+      where: { id },
+      data: {
+        name: data.name?.trim() || existing.name,
+        description: data.description !== undefined ? data.description : existing.description,
+        sourceOperator: data.sourceOperator || existing.sourceOperator || DEFAULT_SOURCE_OPERATOR,
+        destinationCountry: data.destinationCountry !== undefined ? data.destinationCountry : existing.destinationCountry,
+        destinationOperator: data.destinationOperator !== undefined ? data.destinationOperator : existing.destinationOperator,
+        isSaved: data.isSaved !== undefined ? data.isSaved : existing.isSaved,
+        isApproved: data.isApproved !== undefined ? data.isApproved : existing.isApproved,
+        outgoingMinutes: Number(data.outgoingMinutes ?? existing.outgoingMinutes),
+        incomingMinutes: Number(data.incomingMinutes ?? existing.incomingMinutes),
+        outgoingRevenueRate: Number(data.outgoingRevenueRate ?? existing.outgoingRevenueRate),
+        carriers: {
+          create: carriers.map(c => ({
+            carrierName: c.carrierName || 'Carrier',
+            outgoingShare: Number(c.outgoingShare || 0),
+            incomingShare: Number(c.incomingShare || 0),
+            incomingRevenueRate: Number(c.incomingRevenueRate || 0),
+            outgoingCostRate: Number(c.outgoingCostRate || 0)
+          }))
+        }
+      },
+      include: {
+        carriers: {
+          orderBy: { createdAt: 'asc' }
+        }
+      }
+    });
+  });
 
   const input: MultiCarrierSimulationInput = {
     id: updatedSim.id,
@@ -344,6 +280,7 @@ export async function updateSimulation(
     destinationOperator: updatedSim.destinationOperator || undefined,
     isSaved: updatedSim.isSaved ?? false,
     isApproved: updatedSim.isApproved ?? false,
+    dataProvenance: data.dataProvenance ?? (updatedSim.isSaved ? 'SIMULATED' : 'MANUAL'),
     outgoingMinutes: updatedSim.outgoingMinutes,
     incomingMinutes: updatedSim.incomingMinutes,
     outgoingRevenueRate: updatedSim.outgoingRevenueRate,

@@ -120,7 +120,7 @@ export const ApprovalHistoryWorkspace: React.FC = () => {
           <div className="overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
-                <tr className="bg-slate-900 text-white font-bold uppercase tracking-wider text-[10px]">
+                <tr className="bg-slate-50 text-[#0f2942] border-b border-slate-200 font-bold uppercase tracking-wider text-[10px]">
                   <th className="py-3 px-4">Scenario Name</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4">Approved Date</th>

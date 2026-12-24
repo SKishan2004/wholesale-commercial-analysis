@@ -9,7 +9,10 @@
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
     "test:server": "cd server && npm test",
     "build": "cd server && npm run build && cd ../client && npm run build",
-    "start": "cd server && npm start"
+    "start": "cd server && npm start",
+    "backup:db": "node server/scripts/backup-db.js",
+    "verify:backup": "node server/scripts/verify-backup.js",
+    "export:pg": "node server/scripts/export-data-for-postgres.js"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"

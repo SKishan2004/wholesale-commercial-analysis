@@ -149,6 +149,14 @@ model TrafficCommercialRecord {
   currency             String   @default("USD")
   fxRateToReport       Float    @default(1.0)
 
+  // Phase 6: Provenance, Data Source & Non-Destructive Historical Versioning
+  dataSource           String   @default("EXCEL_IMPORT")
+  provenance           String   @default("IMPORTED") // ACTUAL | MANUAL | ESTIMATED | IMPORTED | SAMPLE
+  recordKey            String?
+  version              Int      @default(1)
+  isLatest             Boolean  @default(true)
+  supersededById       String?
+
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
@@ -159,6 +167,8 @@ model TrafficCommercialRecord {
   @@index([customerId])
   @@index([routeId])
   @@index([countryId])
+  @@index([recordKey])
+  @@index([isLatest])
 }
 
 // Commercial Simulation Workspace Models
@@ -271,6 +281,234 @@ model ApprovedCarrierAllocation {
   createdAt                 DateTime                   @default(now())
 
   @@index([decisionId])
+}
+
+// -----------------------------------------------------------------
+// PHASE 6: REAL-TIME DATA INTEGRATION, SYNC & QUALITY GOVERNANCE
+// -----------------------------------------------------------------
+
+model DataSourceConfig {
+  id               String    @id @default(uuid())
+  connectorId      String    @unique
+  name             String
+  kind             String    // traffic | rates | billing | revenue_cost | mno_reference
+  transport        String    // REST_API | SFTP | EXCEL_CSV | STATIC_WORKBOOK | DEMO_FEED
+  scheduleInterval String    @default("MANUAL") // MANUAL | HOURLY | DAILY | WEEKLY
+  enabled          Boolean   @default(false)
+  endpointEnvKey   String?
+  lastSyncAt       DateTime?
+  lastSyncStatus   String?   // SUCCESS | PARTIAL | SKIPPED_NOT_CONFIGURED | FAILED
+  nextScheduledAt  DateTime?
+  maxRetries       Int       @default(3)
+  retryCount       Int       @default(0)
+  notes            String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([scheduleInterval])
+}
+
+model SyncAttemptLog {
+  id               String    @id @default(uuid())
+  connectorId      String
+  sourceName       String
+  triggerType      String    // MANUAL | SCHEDULED | FILE_IMPORT | RETRY
+  status           String    // SUCCESS | PARTIAL | SKIPPED_NOT_CONFIGURED | FAILED
+  startedAt        DateTime  @default(now())
+  completedAt      DateTime?
+  recordsReceived  Int       @default(0)
+  recordsProcessed Int       @default(0)
+  recordsSkipped   Int       @default(0)
+  recordsFailed    Int       @default(0)
+  warningCount     Int       @default(0)
+  attemptNumber    Int       @default(1)
+  errorMessage     String?
+  importJobId      String?
+  detailsJson      String?
+  createdAt        DateTime  @default(now())
+
+  @@index([connectorId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model DataQualityAudit {
+  id                String   @id @default(uuid())
+  importJobId       String?
+  sourceName        String
+  checkedAt         DateTime @default(now())
+  totalRecords      Int      @default(0)
+  validRecords      Int      @default(0)
+  attentionRecords  Int      @default(0)
+  failedRecords     Int      @default(0)
+  duplicateCount    Int      @default(0)
+  missingValueCount Int      @default(0)
+  completenessPct   Float    @default(0)
+  issuesJson        String   @default("[]")
+  createdAt         DateTime @default(now())
+
+  @@index([checkedAt])
+  @@index([importJobId])
+}
+
+model CommercialRateHistory {
+  id                  String   @id @default(uuid())
+  sourceOperator      String   @default("Mobily")
+  destinationCountry  String
+  destinationOperator String
+  direction           String   // INCOMING | OUTGOING | OUTGOING_SUBSCRIBER
+  ratePerMinute       Float
+  previousRate        Float?
+  changePct           Float?
+  currency            String   @default("SAR")
+  effectiveDate       DateTime
+  dataSource          String
+  provenance          String   @default("IMPORTED")
+  importJobId         String?
+  createdAt           DateTime @default(now())
+
+  @@index([destinationCountry])
+  @@index([destinationOperator])
+  @@index([effectiveDate])
+}
+
+// -----------------------------------------------------------------
+// PHASE 7: ENTERPRISE SECURITY, AUTH, RBAC, APPROVAL WORKFLOW & AUDIT
+// -----------------------------------------------------------------
+
+model User {
+  id                String        @id @default(uuid())
+  email             String        @unique
+  displayName       String
+  passwordHash      String
+  role              String        @default("VIEWER") // ADMINISTRATOR | ANALYST | COMMERCIAL_MANAGER | APPROVER | VIEWER
+  isActive          Boolean       @default(true)
+  authProvider      String        @default("LOCAL") // LOCAL | ENTRA_ID | OKTA | OIDC
+  externalSubjectId String?
+  lastLoginAt       DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  sessions          UserSession[]
+
+  @@index([role])
+  @@index([isActive])
+}
+
+model UserSession {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  csrfToken  String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model SecurityPolicy {
+  id                      String   @id @default("default")
+  preventSelfApproval     Boolean  @default(true)
+  requireCommentOnReject  Boolean  @default(true)
+  requireCommentOnChanges Boolean  @default(true)
+  sessionTtlMinutes       Int      @default(480)
+  updatedByUserId         String?
+  updatedAt               DateTime @updatedAt
+}
+
+model ApprovalRequest {
+  id                     String          @id @default(uuid())
+  scenarioRefId          String?
+  scenarioName           String
+  sourceSimulationName   String?
+  destinationCountry     String?
+  destinationOperator    String?
+  version                Int             @default(1)
+  parentRequestId        String?
+  status                 String          @default("DRAFT") // DRAFT | SUBMITTED | UNDER_REVIEW | APPROVED | REJECTED | CHANGES_REQUESTED
+  submittedByUserId      String
+  submittedByName        String
+  submittedByRole        String
+  assignedApproverId     String?
+  assignedApproverName   String?
+  reviewedByUserId       String?
+  reviewedByName         String?
+  reviewedByRole         String?
+  submittedAt            DateTime?
+  reviewStartedAt        DateTime?
+  decidedAt              DateTime?
+  decisionComment        String?
+  submissionNotes        String?
+  snapshotHash           String
+  outgoingMinutes        Float
+  incomingMinutes        Float
+  outgoingRevenueRate    Float
+  totalIncomingRevenue   Float
+  totalSubscriberRevenue Float
+  totalRevenue           Float
+  totalWholesaleCost     Float
+  netProfit              Float
+  profitMarginPct        Float
+  baselineVarianceProfit Float?
+  currency               String          @default("SAR")
+  frozenCarriersJson     String
+  approvedDecisionId     String?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  events                 ApprovalEvent[]
+
+  @@index([status])
+  @@index([submittedByUserId])
+  @@index([assignedApproverId])
+  @@index([destinationCountry])
+  @@index([createdAt])
+}
+
+model ApprovalEvent {
+  id          String          @id @default(uuid())
+  requestId   String
+  request     ApprovalRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  action      String          // CREATED | SUBMITTED | REVIEW_STARTED | APPROVED | REJECTED | CHANGES_REQUESTED | NEW_VERSION
+  fromStatus  String?
+  toStatus    String
+  actorUserId String
+  actorName   String
+  actorRole   String
+  comment     String?
+  version     Int
+  createdAt   DateTime        @default(now())
+
+  @@index([requestId])
+  @@index([createdAt])
+}
+
+// Append-only audit log — no update or delete endpoints exposed
+model AuditEvent {
+  id                String   @id @default(uuid())
+  actorUserId       String?
+  actorEmail        String
+  actorName         String
+  actorRole         String
+  action            String
+  entityType        String
+  entityId          String?
+  entityVersion     Int?
+  previousValueJson String?
+  newValueJson      String?
+  metadataJson      String?
+  ipAddress         String?
+  createdAt         DateTime @default(now())
+
+  @@index([action])
+  @@index([entityType])
+  @@index([actorEmail])
+  @@index([createdAt])
 }
 
 

@@ -112,9 +112,10 @@ export interface MultiCarrierSimulationInput {
   destinationOperator?: string;
   isSaved?: boolean;
   isApproved?: boolean;
-  outgoingMinutes: number;      // Baseline Total Outgoing Minutes (e.g. 100000)
-  incomingMinutes: number;      // Baseline Total Incoming Minutes (e.g. 200000)
-  outgoingRevenueRate: number;  // Outgoing Subscriber Revenue Rate Per Min (e.g. 1.00)
+  dataProvenance?: 'ACTUAL' | 'MANUAL' | 'ESTIMATED' | 'SIMULATED' | 'SAMPLE';
+  outgoingMinutes: number;      // Baseline Total Outgoing Minutes
+  incomingMinutes: number;      // Baseline Total Incoming Minutes
+  outgoingRevenueRate: number;  // Outgoing Subscriber Revenue Rate Per Min
   carriers: CarrierSimulationInput[];
 }
 
@@ -137,6 +138,7 @@ export interface MultiCarrierSimulationOutput {
   destinationOperator?: string;
   isSaved?: boolean;
   isApproved?: boolean;
+  dataProvenance?: 'ACTUAL' | 'MANUAL' | 'ESTIMATED' | 'SIMULATED' | 'SAMPLE';
   outgoingMinutes: number;
   incomingMinutes: number;
   outgoingRevenueRate: number;
@@ -175,6 +177,8 @@ export interface FinalScenarioOutput {
   name: string;
   description?: string;
   sourceSimulationId?: string;
+  dataProvenance?: 'ACTUAL' | 'MANUAL' | 'ESTIMATED' | 'SIMULATED' | 'SAMPLE';
+  isDefaultTemplate?: boolean;
   outgoingMinutes: number;
   incomingMinutes: number;
   outgoingRevenueRate: number;

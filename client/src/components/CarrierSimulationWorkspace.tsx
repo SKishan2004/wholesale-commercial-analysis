@@ -28,7 +28,6 @@ import {
   Check,
   ArrowLeft
 } from 'lucide-react';
-import { generateCountrySampleBaseline } from '../utils/sampleDataGenerator';
 import { SimulationComparisonMatrix } from './SimulationComparisonMatrix';
 import { FinalScenarioWorkspace, FinalScenarioModel } from './FinalScenarioWorkspace';
 import { FinalDecisionApprovalPage } from './FinalDecisionApprovalPage';
@@ -76,6 +75,12 @@ export interface SimulationModel {
   id?: string;
   name: string;
   description?: string;
+  sourceOperator?: string;
+  destinationCountry?: string;
+  destinationOperator?: string;
+  isSaved?: boolean;
+  isApproved?: boolean;
+  dataProvenance?: 'ACTUAL' | 'MANUAL' | 'ESTIMATED' | 'SIMULATED' | 'SAMPLE';
   outgoingMinutes: number;
   incomingMinutes: number;
   outgoingRevenueRate: number;
@@ -95,6 +100,7 @@ export interface SimulationModel {
 }
 
 export interface SimulationContext {
+  simId?: string;
   country?: string;
   operator?: string;
   destinationCountry?: string;
@@ -108,11 +114,13 @@ export interface SimulationContext {
 export interface CarrierSimulationWorkspaceProps {
   selectedContext?: SimulationContext | null;
   onClearContext?: () => void;
+  onOpenOptimisationStudio?: (country?: string) => void;
 }
 
 export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProps> = ({
   selectedContext,
-  onClearContext
+  onClearContext,
+  onOpenOptimisationStudio
 }) => {
   const [simulations, setSimulations] = useState<SimulationModel[]>([]);
   const [activeSimIndex, setActiveSimIndex] = useState<number>(0);
@@ -122,8 +130,11 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
   >('simulator');
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const recalcTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recalcAbortRef = React.useRef<AbortController | null>(null);
 
   // Local draft state for active simulation inputs (defaults to 0 for fresh start)
   const [draftName, setDraftName] = useState<string>('');
@@ -132,6 +143,14 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
   const [draftIncomingMins, setDraftIncomingMins] = useState<number>(0);
   const [draftOutgoingRevRate, setDraftOutgoingRevRate] = useState<number>(0);
   const [draftCarriers, setDraftCarriers] = useState<CarrierInput[]>([]);
+
+  // Reversible Quick Rate & Growth Adjustment helper (never auto-saves)
+  const [adjOpen, setAdjOpen] = useState<boolean>(false);
+  const [adjOutTrafficPct, setAdjOutTrafficPct] = useState<number>(0);
+  const [adjIncTrafficPct, setAdjIncTrafficPct] = useState<number>(0);
+  const [adjOutRevRatePct, setAdjOutRevRatePct] = useState<number>(0);
+  const [adjIncRevRatePct, setAdjIncRevRatePct] = useState<number>(0);
+  const [adjOutCostRatePct, setAdjOutCostRatePct] = useState<number>(0);
 
   const [isAddSimModalOpen, setIsAddSimModalOpen] = useState<boolean>(false);
   const [isConfirmClearAllOpen, setIsConfirmClearAllOpen] = useState<boolean>(false);
@@ -162,7 +181,112 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
     }
   }, [isAddSimModalOpen]);
 
-  // Create new simulation from Modal selection (Country + Operator)
+  // Cleanup pending debounce timer / abort controller on unmount
+  useEffect(() => {
+    return () => {
+      if (recalcTimerRef.current) clearTimeout(recalcTimerRef.current);
+      if (recalcAbortRef.current) recalcAbortRef.current.abort();
+    };
+  }, []);
+
+  // Build an in-memory unsaved draft simulation (NEVER writes sample data to DB)
+  const buildLocalDraftSimulation = (
+    countryName: string,
+    operatorName: string,
+    options?: {
+      outgoingMinutes?: number;
+      incomingMinutes?: number;
+      outgoingRevenueRate?: number;
+      carriers?: CarrierInput[];
+      provenance?: 'MANUAL' | 'SAMPLE';
+    }
+  ): SimulationModel => {
+    const scenarioName = operatorName === 'Overall'
+      ? `Mobily → All Operators (${countryName.toUpperCase()})`
+      : `Mobily → ${operatorName} (${countryName})`;
+    const outgoingMinutes = options?.outgoingMinutes ?? 0;
+    const incomingMinutes = options?.incomingMinutes ?? 0;
+    const outgoingRevenueRate = options?.outgoingRevenueRate ?? 0;
+    const carriers = options?.carriers ?? (
+      operatorName && operatorName !== 'Overall'
+        ? [{ carrierName: operatorName, outgoingShare: 100, incomingShare: 100, incomingRevenueRate: 0, outgoingCostRate: 0 }]
+        : []
+    );
+
+    const carrierResults: CarrierResult[] = carriers.map(c => {
+      const calcOut = outgoingMinutes * (c.outgoingShare / 100);
+      const calcInc = incomingMinutes * (c.incomingShare / 100);
+      const incRev = calcInc * c.incomingRevenueRate;
+      const subRev = calcOut * outgoingRevenueRate;
+      const totalRevenue = incRev + subRev;
+      const wholesaleCost = calcOut * c.outgoingCostRate;
+      const netProfit = totalRevenue - wholesaleCost;
+      const profitMarginPct = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
+      return {
+        carrierName: c.carrierName,
+        outgoingSharePct: c.outgoingShare,
+        incomingSharePct: c.incomingShare,
+        incomingRevenueRate: c.incomingRevenueRate,
+        outgoingCostRate: c.outgoingCostRate,
+        calculatedOutgoingTraffic: calcOut,
+        calculatedIncomingTraffic: calcInc,
+        incomingRevenue: Number(incRev.toFixed(2)),
+        subscriberRevenue: Number(subRev.toFixed(2)),
+        totalRevenue: Number(totalRevenue.toFixed(2)),
+        wholesaleCost: Number(wholesaleCost.toFixed(2)),
+        netProfit: Number(netProfit.toFixed(2)),
+        profitMarginPct: Number(profitMarginPct.toFixed(2))
+      };
+    });
+
+    const totalIncomingTraffic = carrierResults.reduce((s, r) => s + r.calculatedIncomingTraffic, 0);
+    const totalOutgoingTraffic = carrierResults.reduce((s, r) => s + r.calculatedOutgoingTraffic, 0);
+    const totalIncomingRevenue = carrierResults.reduce((s, r) => s + r.incomingRevenue, 0);
+    const totalSubscriberRevenue = carrierResults.reduce((s, r) => s + r.subscriberRevenue, 0);
+    const totalRevenue = totalIncomingRevenue + totalSubscriberRevenue;
+    const totalWholesaleCost = carrierResults.reduce((s, r) => s + r.wholesaleCost, 0);
+    const netProfit = totalRevenue - totalWholesaleCost;
+    const profitMarginPct = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
+    const totalOutShare = carriers.reduce((s, c) => s + (Number(c.outgoingShare) || 0), 0);
+    const totalIncShare = carriers.reduce((s, c) => s + (Number(c.incomingShare) || 0), 0);
+
+    return {
+      id: undefined,
+      name: scenarioName,
+      sourceOperator: 'Mobily',
+      destinationCountry: countryName,
+      destinationOperator: operatorName,
+      isSaved: false,
+      isApproved: false,
+      dataProvenance: options?.provenance ?? 'MANUAL',
+      outgoingMinutes,
+      incomingMinutes,
+      outgoingRevenueRate,
+      validation: {
+        isValid: true,
+        totalOutgoingSharePct: totalOutShare,
+        totalIncomingSharePct: totalIncShare,
+        isOutgoingShare100: Math.abs(totalOutShare - 100) < 0.01,
+        isIncomingShare100: Math.abs(totalIncShare - 100) < 0.01,
+        errors: [],
+        warnings: []
+      },
+      carrierResults,
+      totals: {
+        totalIncomingTraffic,
+        totalOutgoingTraffic,
+        totalIncomingRevenue: Number(totalIncomingRevenue.toFixed(2)),
+        totalSubscriberRevenue: Number(totalSubscriberRevenue.toFixed(2)),
+        totalRevenue: Number(totalRevenue.toFixed(2)),
+        totalWholesaleCost: Number(totalWholesaleCost.toFixed(2)),
+        totalCost: Number(totalWholesaleCost.toFixed(2)),
+        netProfit: Number(netProfit.toFixed(2)),
+        profitMarginPct: Number(profitMarginPct.toFixed(2))
+      }
+    };
+  };
+
+  // Create or open simulation from Modal selection (draft in memory — never persists sample data automatically)
   const handleCreateSimulationFromModal = async (countryName: string, operatorName: string) => {
     setSaving(true);
     setErrorMsg(null);
@@ -174,15 +298,16 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
       // 1. Check if simulation for this operator already exists in active workspace
       const existingIdx = simulations.findIndex(
         (s) =>
-          ((s as any).destinationCountry === countryName && (s as any).destinationOperator === operatorName) ||
+          (s.destinationCountry === countryName && s.destinationOperator === operatorName) ||
           s.name === scenarioName
       );
 
       if (existingIdx >= 0) {
         setActiveSimIndex(existingIdx);
         loadSimulationToDraft(simulations[existingIdx]);
+        setHasUnsavedChanges(false);
         setIsAddSimModalOpen(false);
-        setSuccessMsg(`✓ Switched to simulation for ${scenarioName}`);
+        setSuccessMsg(`Switched to simulation for ${scenarioName}`);
         setTimeout(() => setSuccessMsg(null), 3000);
         return;
       }
@@ -197,108 +322,72 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
       );
 
       if (dbExisting) {
-        const updatedList = [...simulations, dbExisting];
-        setSimulations(updatedList);
-        const newIndex = updatedList.length - 1;
+        const opened = isAddSimModalOpen ? [...simulations, dbExisting] : [dbExisting];
+        setSimulations(opened);
+        const newIndex = opened.length - 1;
         setActiveSimIndex(newIndex);
         loadSimulationToDraft(dbExisting);
+        setHasUnsavedChanges(false);
         setIsAddSimModalOpen(false);
-        setSuccessMsg(`✓ Opened saved simulation for Mobily → ${operatorName} (${countryName})`);
+        setSuccessMsg(`Opened saved simulation for Mobily → ${operatorName} (${countryName})`);
         setTimeout(() => setSuccessMsg(null), 3000);
         return;
       }
 
-      // 3. Otherwise create a new simulation for this operator
-      let initialCarriers: CarrierInput[] = [];
-      let initOutMins = 25000;
-      let initIncMins = 35000;
-      let initOutRevRate = 0.50;
-
-      try {
-        const mnoRes = await fetch('/api/mno/countries');
-        const mnoData = await safeParseJson(mnoRes, { countries: [] });
-        const matchedCountry = (mnoData.countries || []).find(
-          (c: any) => c.country.toLowerCase() === countryName.toLowerCase()
-        );
-        if (matchedCountry && matchedCountry.operators && matchedCountry.operators.length > 0) {
-          const sampleBase = generateCountrySampleBaseline(countryName, matchedCountry.operators);
-          initOutMins = sampleBase.totalOutgoingMinutes;
-          initIncMins = sampleBase.totalIncomingMinutes;
-          initOutRevRate = sampleBase.outgoingRevenueRate;
-
-          if (operatorName === 'Overall') {
-            initialCarriers = sampleBase.operators.map((op) => ({
+      // 3. Otherwise create a clean in-memory UNSAVED draft (no automatic DB write, no invented sample rates)
+      let draftCarriersList: CarrierInput[] = [];
+      if (operatorName === 'Overall') {
+        try {
+          const mnoRes = await fetch('/api/mno/countries');
+          const mnoData = await safeParseJson(mnoRes, { countries: [] });
+          const matchedCountry = (mnoData.countries || []).find(
+            (c: any) => c.country.toLowerCase() === countryName.toLowerCase()
+          );
+          if (matchedCountry?.operators?.length > 0) {
+            const opCount = matchedCountry.operators.length;
+            const eq = Math.floor(100 / opCount);
+            const rem = 100 - eq * opCount;
+            draftCarriersList = matchedCountry.operators.map((op: any, idx: number) => ({
               carrierName: op.operatorName,
-              outgoingShare: op.outgoingShare,
-              incomingShare: op.incomingShare,
-              incomingRevenueRate: op.incomingRevenueRate,
-              outgoingCostRate: op.outgoingCostRate
+              outgoingShare: idx === 0 ? eq + rem : eq,
+              incomingShare: idx === 0 ? eq + rem : eq,
+              incomingRevenueRate: 0,
+              outgoingCostRate: 0
             }));
-          } else {
-            const matchOp = sampleBase.operators.find(
-              op => op.operatorName.trim().toLowerCase() === operatorName.trim().toLowerCase()
-            );
-            initialCarriers = [
-              {
-                carrierName: operatorName,
-                outgoingShare: 100,
-                incomingShare: 100,
-                incomingRevenueRate: matchOp ? matchOp.incomingRevenueRate : 0.50,
-                outgoingCostRate: matchOp ? matchOp.outgoingCostRate : 0.70
-              }
-            ];
           }
+        } catch (err) {
+          console.error('Failed to resolve destination operators for overall draft:', err);
         }
-      } catch (err) {
-        console.error('Failed to resolve sample baseline for simulation creation:', err);
-      }
-
-      if (initialCarriers.length === 0) {
-        const initialCarrierName = operatorName && operatorName !== 'Overall' ? operatorName : 'Mobily';
-        initialCarriers = [
-          { carrierName: initialCarrierName, outgoingShare: 100, incomingShare: 100, incomingRevenueRate: 0.50, outgoingCostRate: 0.70 }
+      } else {
+        draftCarriersList = [
+          {
+            carrierName: operatorName,
+            outgoingShare: 100,
+            incomingShare: 100,
+            incomingRevenueRate: 0,
+            outgoingCostRate: 0
+          }
         ];
       }
 
-      const res = await fetch('/api/simulations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: scenarioName,
-          sourceOperator: 'Mobily',
-          destinationCountry: countryName,
-          destinationOperator: operatorName,
-          outgoingMinutes: initOutMins,
-          incomingMinutes: initIncMins,
-          outgoingRevenueRate: initOutRevRate,
-          isSaved: true,
-          carriers: initialCarriers
-        })
+      const draftSim = buildLocalDraftSimulation(countryName, operatorName, {
+        outgoingMinutes: 0,
+        incomingMinutes: 0,
+        outgoingRevenueRate: 0,
+        carriers: draftCarriersList,
+        provenance: 'MANUAL'
       });
 
-      if (!res.ok) {
-        const errData = await safeParseJson(res, {});
-        throw new Error(errData.error || 'Failed to create simulation');
-      }
-
-      const data = await safeParseJson(res, {});
-      const newSim = data.simulation;
-      if (isAddSimModalOpen) {
-        const updatedList = [...simulations, newSim];
-        setSimulations(updatedList);
-        const newIndex = updatedList.length - 1;
-        setActiveSimIndex(newIndex);
-      } else {
-        setSimulations([newSim]);
-        setActiveSimIndex(0);
-      }
-      loadSimulationToDraft(newSim);
+      const nextList = isAddSimModalOpen ? [...simulations, draftSim] : [draftSim];
+      setSimulations(nextList);
+      setActiveSimIndex(nextList.length - 1);
+      loadSimulationToDraft(draftSim);
+      setHasUnsavedChanges(true);
       setIsAddSimModalOpen(false);
-      window.dispatchEvent(new Event('simulationSaved'));
-      setSuccessMsg(`✓ Created simulation for Mobily → ${operatorName} (${countryName})!`);
-      setTimeout(() => setSuccessMsg(null), 4000);
+      setSuccessMsg(`Created unsaved draft for Mobily → ${operatorName} (${countryName}). Enter figures or click "Load Sample Demo (Draft)" — click "Save Simulation" to persist.`);
+      setTimeout(() => setSuccessMsg(null), 5000);
     } catch (err: any) {
-      setErrorMsg(err.message || 'Error creating simulation.');
+      setErrorMsg(err.message || 'Error opening simulation.');
     } finally {
       setSaving(false);
     }
@@ -350,8 +439,9 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
         });
       }
       setIsEditingName(false);
+      setHasUnsavedChanges(false);
       window.dispatchEvent(new Event('simulationSaved'));
-      setSuccessMsg('✓ Simulation saved in "Saved Operator Simulations" page!');
+      setSuccessMsg('✓ Simulation saved in Profitability Ranking!');
       setTimeout(() => setSuccessMsg(null), 3500);
     } catch (err: any) {
       setErrorMsg(err.message || 'Error saving simulation.');
@@ -377,7 +467,9 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
     }
   };
 
-  // Helper to open separate scenario tabs for all destination operators in a country
+  // Open separate scenario tabs for all destination operators in a country.
+  // Saved DB simulations are loaded as-is; unconfigured operators open as UNSAVED IN-MEMORY DRAFTS
+  // (never silently written to the database as saved business simulations).
   const handleOpenAllOperatorsForCountry = async (countryName: string) => {
     try {
       setLoading(true);
@@ -397,67 +489,51 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
         return;
       }
 
-      const sampleBase = generateCountrySampleBaseline(countryName, matchedCountry.operators);
-      const existingDbSims: SimulationModel[] = simData.simulations || [];
-
-      // For each operator in country, resolve saved simulation or create initial baseline simulation payload
+      const existingDbSims: SimulationModel[] = (simData.simulations || []).filter((s: any) => s.isSaved === true);
       const loadedSims: SimulationModel[] = [];
+      let draftCount = 0;
 
       for (const op of matchedCountry.operators) {
-        const scenarioName = `Mobily → ${op.operatorName} (${countryName})`;
-        
-        let savedMatch = existingDbSims.find(s =>
-          (s as any).destinationCountry?.trim().toLowerCase() === countryName.trim().toLowerCase() &&
-          (s as any).destinationOperator?.trim().toLowerCase() === op.operatorName.trim().toLowerCase()
+        const savedMatch = existingDbSims.find(s =>
+          s.destinationCountry?.trim().toLowerCase() === countryName.trim().toLowerCase() &&
+          s.destinationOperator?.trim().toLowerCase() === op.operatorName.trim().toLowerCase()
         );
 
         if (savedMatch) {
           loadedSims.push(savedMatch);
         } else {
-          const matchOp = sampleBase.operators.find(
-            s => s.operatorName.trim().toLowerCase() === op.operatorName.trim().toLowerCase()
-          );
-
-          const initCarriers = [
-            {
-              carrierName: op.operatorName,
-              outgoingShare: 100,
-              incomingShare: 100,
-              incomingRevenueRate: matchOp ? matchOp.incomingRevenueRate : 0.50,
-              outgoingCostRate: matchOp ? matchOp.outgoingCostRate : 0.70
-            }
-          ];
-
-          const postRes = await fetch('/api/simulations', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: scenarioName,
-              sourceOperator: 'Mobily',
-              destinationCountry: countryName,
-              destinationOperator: op.operatorName,
-              outgoingMinutes: sampleBase.totalOutgoingMinutes,
-              incomingMinutes: sampleBase.totalIncomingMinutes,
-              outgoingRevenueRate: matchOp ? matchOp.outgoingRevenueRate : sampleBase.outgoingRevenueRate,
-              isSaved: true,
-              carriers: initCarriers
+          draftCount++;
+          loadedSims.push(
+            buildLocalDraftSimulation(countryName, op.operatorName, {
+              outgoingMinutes: 0,
+              incomingMinutes: 0,
+              outgoingRevenueRate: 0,
+              carriers: [
+                {
+                  carrierName: op.operatorName,
+                  outgoingShare: 100,
+                  incomingShare: 100,
+                  incomingRevenueRate: 0,
+                  outgoingCostRate: 0
+                }
+              ],
+              provenance: 'MANUAL'
             })
-          });
-
-          if (postRes.ok) {
-            const postData = await safeParseJson(postRes, {});
-            if (postData.simulation) {
-              loadedSims.push(postData.simulation);
-            }
-          }
+          );
         }
       }
 
       if (loadedSims.length > 0) {
-        // Set workspace scenario tabs to ONLY the loaded destination operators for this action
         setSimulations(loadedSims);
         setActiveSimIndex(0);
         loadSimulationToDraft(loadedSims[0]);
+        setHasUnsavedChanges(!loadedSims[0].id);
+        if (draftCount > 0) {
+          setSuccessMsg(
+            `Opened ${loadedSims.length} scenario tabs (${loadedSims.length - draftCount} saved, ${draftCount} unsaved drafts). No sample baselines were written to the database.`
+          );
+          setTimeout(() => setSuccessMsg(null), 5000);
+        }
       }
     } catch (err) {
       console.error('Error opening all operator simulations for country:', err);
@@ -486,12 +562,23 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
           ? `Mobily → All Operators (${country.toUpperCase()})`
           : `Mobily → ${operator} (${country})`;
 
-        // Check database for saved simulation or create fresh single-operator tab
+        // Check database for saved simulation or open a clean unsaved draft
         fetch('/api/simulations')
-          .then(res => res.json())
+          .then(res => safeParseJson(res, { simulations: [] }))
           .then(data => {
-            const savedMatch = (data.simulations || []).find((s: any) =>
-              ((selectedContext as any).simId && s.id === (selectedContext as any).simId) ||
+            const allDbSims = data.simulations || [];
+            const idMatch = selectedContext.simId
+              ? allDbSims.find((s: any) => s.id === selectedContext.simId)
+              : null;
+
+            if (selectedContext.simId && !idMatch) {
+              // Stale simId (e.g., deleted earlier) — clear stale reference and notify non-destructively
+              localStorage.removeItem('wholesale_simulation_context');
+              setErrorMsg(`Previously opened simulation (${scenarioName}) is no longer in the database. Opened as a fresh unsaved draft.`);
+            }
+
+            const savedMatch = idMatch || allDbSims.find((s: any) =>
+              s.isSaved === true &&
               ((s.destinationCountry === country && s.destinationOperator === operator) || s.name === scenarioName)
             );
 
@@ -499,8 +586,8 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
               setSimulations([savedMatch]);
               setActiveSimIndex(0);
               loadSimulationToDraft(savedMatch);
+              setHasUnsavedChanges(false);
             } else {
-              // Create simulation for this operator
               handleCreateSimulationFromModal(country, operator);
             }
           })
@@ -553,19 +640,21 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
     if (mappedCarriers.length === 0 && (sim as any).destinationOperator === 'Overall' && (sim as any).destinationCountry) {
       const countryName = (sim as any).destinationCountry;
       fetch('/api/mno/countries')
-        .then(res => res.json())
+        .then(res => safeParseJson(res, { countries: [] }))
         .then(data => {
           const matchedCountry = (data.countries || []).find(
             (c: any) => c.country.toLowerCase() === countryName.toLowerCase()
           );
           if (matchedCountry && matchedCountry.operators && matchedCountry.operators.length > 0) {
-            const sampleBase = generateCountrySampleBaseline(countryName, matchedCountry.operators);
-            const overallCarriers = sampleBase.operators.map((op) => ({
+            const opCount = matchedCountry.operators.length;
+            const eq = Math.floor(100 / opCount);
+            const rem = 100 - eq * opCount;
+            const overallCarriers = matchedCountry.operators.map((op: any, idx: number) => ({
               carrierName: op.operatorName,
-              outgoingShare: op.outgoingShare,
-              incomingShare: op.incomingShare,
-              incomingRevenueRate: op.incomingRevenueRate,
-              outgoingCostRate: op.outgoingCostRate
+              outgoingShare: idx === 0 ? eq + rem : eq,
+              incomingShare: idx === 0 ? eq + rem : eq,
+              incomingRevenueRate: 0,
+              outgoingCostRate: 0
             }));
             setDraftCarriers(overallCarriers);
           }
@@ -578,102 +667,76 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
       : 'Mobily';
 
     setDraftCarriers(mappedCarriers.length > 0 ? mappedCarriers : [
-      { carrierName: fallbackCarrierName, outgoingShare: 100, incomingShare: 100, incomingRevenueRate: 0.50, outgoingCostRate: 0.70 }
+      { carrierName: fallbackCarrierName, outgoingShare: 100, incomingShare: 100, incomingRevenueRate: 0, outgoingCostRate: 0 }
     ]);
   };
 
   const activeSim = simulations[activeSimIndex];
 
-  // Recalculate local calculation real-time preview and auto-save changes
-  const triggerLocalRecalculate = async (
+  // Recalculate live preview (debounced with AbortController) WITHOUT auto-writing to DB on every keystroke.
+  // Users persist changes explicitly via "Save Simulation".
+  const triggerLocalRecalculate = (
     outgoingMinutes: number,
     incomingMinutes: number,
     outgoingRevenueRate: number,
-    carriers: CarrierInput[]
+    carriers: CarrierInput[],
+    provenanceOverride?: 'MANUAL' | 'SAMPLE'
   ) => {
-    const destCountry = (activeSim as any)?.destinationCountry || selectedContext?.destinationCountry || selectedContext?.country || '';
-    const destOp = (activeSim as any)?.destinationOperator || selectedContext?.destinationOperator || selectedContext?.operator || '';
+    const destCountry = activeSim?.destinationCountry || selectedContext?.destinationCountry || selectedContext?.country || '';
+    const destOp = activeSim?.destinationOperator || selectedContext?.destinationOperator || selectedContext?.operator || '';
+    const targetIdx = activeSimIndex;
+    const targetId = activeSim?.id;
+    const targetIsSaved = activeSim?.isSaved ?? false;
+    const targetProvenance = provenanceOverride ?? activeSim?.dataProvenance ?? 'MANUAL';
 
-    try {
-      const res = await fetch('/api/simulation/multi-carrier', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: activeSim?.id,
-          name: draftName || activeSim?.name || `Mobily → ${destOp} (${destCountry})`,
-          sourceOperator: 'Mobily',
-          destinationCountry: destCountry,
-          destinationOperator: destOp,
-          outgoingMinutes,
-          incomingMinutes,
-          outgoingRevenueRate,
-          carriers
-        })
-      });
-      const updatedSim: SimulationModel = await safeParseJson(res, null);
+    setHasUnsavedChanges(true);
 
-      // Update in local state list without waiting for full reload
-      setSimulations(prev => {
-        const copy = [...prev];
-        if (copy[activeSimIndex]) {
-          copy[activeSimIndex] = updatedSim;
-        }
-        return copy;
-      });
+    if (recalcTimerRef.current) clearTimeout(recalcTimerRef.current);
+    if (recalcAbortRef.current) recalcAbortRef.current.abort();
 
-      // Auto-save simulation to database
-      if (activeSim?.id) {
-        fetch(`/api/simulations/${activeSim.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: draftName || activeSim.name,
-            sourceOperator: 'Mobily',
-            destinationCountry: destCountry,
-            destinationOperator: destOp,
-            isSaved: true,
-            outgoingMinutes,
-            incomingMinutes,
-            outgoingRevenueRate,
-            carriers
-          })
-        }).then(() => {
-          window.dispatchEvent(new Event('simulationSaved'));
-        }).catch(e => console.error('Auto-save PUT error:', e));
-      } else if (destOp && destCountry) {
-        fetch('/api/simulations', {
+    recalcTimerRef.current = setTimeout(async () => {
+      const controller = new AbortController();
+      recalcAbortRef.current = controller;
+      try {
+        const res = await fetch('/api/simulation/multi-carrier', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
-            name: draftName || `Mobily → ${destOp} (${destCountry})`,
+            id: targetId,
+            name: draftName || activeSim?.name || `Mobily → ${destOp} (${destCountry})`,
             sourceOperator: 'Mobily',
             destinationCountry: destCountry,
             destinationOperator: destOp,
-            isSaved: true,
+            isSaved: targetIsSaved,
+            dataProvenance: targetProvenance,
             outgoingMinutes,
             incomingMinutes,
             outgoingRevenueRate,
             carriers
           })
-        }).then(r => r.json()).then(d => {
-          if (d.simulation) {
-            setSimulations(prev => {
-              const existingIdx = prev.findIndex(s => s.id === d.simulation.id ||
-                ((s as any).destinationCountry === destCountry && (s as any).destinationOperator === destOp));
-              if (existingIdx >= 0) {
-                const copy = [...prev];
-                copy[existingIdx] = d.simulation;
-                return copy;
-              }
-              return [...prev, d.simulation];
-            });
-            window.dispatchEvent(new Event('simulationSaved'));
+        });
+        const updatedSim: SimulationModel | null = await safeParseJson(res, null);
+        if (!updatedSim || !updatedSim.totals) return;
+
+        setSimulations(prev => {
+          const copy = [...prev];
+          if (copy[targetIdx]) {
+            copy[targetIdx] = {
+              ...updatedSim,
+              id: targetId,
+              isSaved: targetIsSaved,
+              dataProvenance: targetProvenance
+            };
           }
-        }).catch(e => console.error('Auto-save POST error:', e));
+          return copy;
+        });
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error('Real-time recalculation error:', err);
+        }
       }
-    } catch (err) {
-      console.error('Real-time recalculation error:', err);
-    }
+    }, 180);
   };
 
   // Switch simulation tab
@@ -681,6 +744,7 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
     if (index >= 0 && index < simulations.length) {
       setActiveSimIndex(index);
       loadSimulationToDraft(simulations[index]);
+      setHasUnsavedChanges(!simulations[index].id || !simulations[index].isSaved);
       setIsEditingName(false);
     }
   };
@@ -805,52 +869,31 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
     }
   };
 
-  // Remove simulation tab from workspace scenarios bar (keeps it saved in database / Saved Operator Simulations)
-  const handleRemoveSimulationFromWorkspace = async (idxToRemove?: number) => {
+  // Remove simulation tab from workspace scenarios bar WITHOUT silently saving unsaved drafts to DB
+  const handleRemoveSimulationFromWorkspace = (idxToRemove?: number) => {
     const targetIdx = idxToRemove !== undefined ? idxToRemove : activeSimIndex;
     const targetSim = simulations[targetIdx];
     if (!targetSim) return;
 
-    setSaving(true);
-    setErrorMsg(null);
-    try {
-      if (targetSim.id) {
-        const destCountry = (targetSim as any).destinationCountry || '';
-        const destOp = (targetSim as any).destinationOperator || '';
-        await fetch(`/api/simulations/${targetSim.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: draftName || targetSim.name,
-            sourceOperator: 'Mobily',
-            destinationCountry: destCountry,
-            destinationOperator: destOp,
-            isSaved: true,
-            outgoingMinutes: targetIdx === activeSimIndex ? draftOutgoingMins : targetSim.outgoingMinutes,
-            incomingMinutes: targetIdx === activeSimIndex ? draftIncomingMins : targetSim.incomingMinutes,
-            outgoingRevenueRate: targetIdx === activeSimIndex ? draftOutgoingRevRate : targetSim.outgoingRevenueRate,
-            carriers: targetIdx === activeSimIndex ? draftCarriers : (targetSim.carrierResults || [])
-          })
-        });
-      }
-
-      const updatedList = simulations.filter((_, idx) => idx !== targetIdx);
-      setSimulations(updatedList);
-      const newIndex = Math.max(0, targetIdx - 1);
-      setActiveSimIndex(newIndex);
-      if (updatedList.length > 0) {
-        loadSimulationToDraft(updatedList[newIndex]);
-      }
-      setSuccessMsg('✓ Tab removed. Simulation saved in "Saved Operator Simulations" tab!');
-      setTimeout(() => setSuccessMsg(null), 4000);
-    } catch (err: any) {
-      console.error('Error removing scenario tab:', err);
-    } finally {
-      setSaving(false);
+    const updatedList = simulations.filter((_, idx) => idx !== targetIdx);
+    setSimulations(updatedList);
+    const newIndex = Math.max(0, targetIdx - 1);
+    setActiveSimIndex(newIndex);
+    if (updatedList.length > 0) {
+      loadSimulationToDraft(updatedList[newIndex]);
+      setHasUnsavedChanges(!updatedList[newIndex].id);
+    } else {
+      setHasUnsavedChanges(false);
     }
+    setSuccessMsg(
+      targetSim.id && targetSim.isSaved
+        ? 'Tab closed. The previously saved version remains in Profitability Ranking.'
+        : 'Unsaved draft tab closed. Nothing was written to the database.'
+    );
+    setTimeout(() => setSuccessMsg(null), 4000);
   };
 
-  // Reset to Manager Baseline Example with Confirmation Modal
+  // Load explicit manager baseline example into local draft (never writes to DB until saved)
   const handleResetToManagerBaseline = () => {
     setIsConfirmResetOpen(true);
   };
@@ -860,16 +903,16 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
     setDraftOutgoingMins(25000);
     setDraftIncomingMins(35000);
     setDraftOutgoingRevRate(0.50);
-    const destOp = (activeSim as any)?.destinationOperator && (activeSim as any)?.destinationOperator !== 'Overall'
-      ? (activeSim as any).destinationOperator
+    const destOp = activeSim?.destinationOperator && activeSim?.destinationOperator !== 'Overall'
+      ? activeSim.destinationOperator
       : 'Mobily';
     const baselineCarriers: CarrierInput[] = [
       { carrierName: destOp, outgoingShare: 100, incomingShare: 100, incomingRevenueRate: 0.50, outgoingCostRate: 0.70 }
     ];
     setDraftCarriers(baselineCarriers);
-    triggerLocalRecalculate(25000, 35000, 0.50, baselineCarriers);
-    setSuccessMsg('✓ Simulation reset to baseline values.');
-    setTimeout(() => setSuccessMsg(null), 3000);
+    triggerLocalRecalculate(25000, 35000, 0.50, baselineCarriers, 'SAMPLE');
+    setSuccessMsg('Loaded sample baseline example into draft (UNSAVED). Click "Save Simulation" to persist.');
+    setTimeout(() => setSuccessMsg(null), 4000);
   };
 
   // Clear All Simulations with Confirmation Modal
@@ -897,6 +940,9 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
       setDraftIncomingMins(0);
       setDraftOutgoingRevRate(0);
       setDraftCarriers([]);
+      setHasUnsavedChanges(false);
+      localStorage.removeItem('wholesale_simulation_context');
+      window.dispatchEvent(new Event('simulationSaved'));
       if (onClearContext) {
         onClearContext();
       }
@@ -991,8 +1037,23 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
             <span className="text-[10px] font-extrabold text-blue-600 uppercase tracking-wider block">
               Active Commercial Simulation
             </span>
-            <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-              {draftName || activeSim?.name || 'Mobily Wholesale Corridor'}
+            <h2 className="text-sm font-black text-slate-900 flex flex-wrap items-center gap-2">
+              <span>{draftName || activeSim?.name || 'Mobily Wholesale Corridor'}</span>
+              {activeSim && (
+                activeSim.dataProvenance === 'SAMPLE' ? (
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300">
+                    Sample Demo{hasUnsavedChanges || !activeSim.isSaved ? ' · Unsaved' : ''}
+                  </span>
+                ) : hasUnsavedChanges || !activeSim.id || !activeSim.isSaved ? (
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300">
+                    Unsaved Draft
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Saved Simulation
+                  </span>
+                )
+              )}
             </h2>
           </div>
         </div>
@@ -1078,12 +1139,27 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
 
         {/* Global Action Bar Parallel to Tabs */}
         <div className="flex items-center gap-2 pb-2">
+          {onOpenOptimisationStudio && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenOptimisationStudio(
+                  activeSim?.destinationCountry || selectedContext?.destinationCountry || selectedContext?.country
+                )
+              }
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition-all cursor-pointer shadow-2xs"
+              title="Open Optimisation Studio for traffic share optimisation and rate sensitivity"
+            >
+              <Sparkles className="w-3.5 h-3.5" /> Optimise in Studio
+            </button>
+          )}
+
           <button
             onClick={handleResetToManagerBaseline}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white text-slate-700 hover:bg-slate-50 border border-slate-200 transition-all cursor-pointer shadow-2xs"
-            title="Reset active simulation to manager baseline sample"
+            title="Load sample baseline example into draft (does not auto-save)"
           >
-            <RotateCcw className="w-3.5 h-3.5 text-slate-500" /> Reset Baseline
+            <RotateCcw className="w-3.5 h-3.5 text-slate-500" /> Load Sample Baseline
           </button>
 
           <button
@@ -1141,6 +1217,11 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
                         >
                           <Sliders className="w-3.5 h-3.5" />
                           <span>{sim.name}</span>
+                          {(!sim.id || !sim.isSaved) && (
+                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                              Draft
+                            </span>
+                          )}
                           {isActive && (
                             <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
                           )}
@@ -1310,6 +1391,89 @@ export const CarrierSimulationWorkspace: React.FC<CarrierSimulationWorkspaceProp
                         />
                       </div>
                     </div>
+                  </div>
+
+                  {/* Quick Rate & Traffic Growth Adjustment (%) — Draft Only */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAdjOpen(prev => !prev)}
+                        className="flex items-center gap-1.5 text-xs font-bold text-[#0f2942] cursor-pointer"
+                      >
+                        <TrendingUp className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Quick Rate & Growth Adjustment (%)</span>
+                        <span className="text-[10px] font-medium text-slate-500">· Draft only</span>
+                        <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${adjOpen ? 'rotate-180' : ''}`} />
+                      </button>
+                      {adjOpen && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdjOutTrafficPct(0);
+                              setAdjIncTrafficPct(0);
+                              setAdjOutRevRatePct(0);
+                              setAdjIncRevRatePct(0);
+                              setAdjOutCostRatePct(0);
+                            }}
+                            className="px-2 py-1 text-[10px] font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                          >
+                            Reset %
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOutM = Math.max(0, Math.round(draftOutgoingMins * (1 + adjOutTrafficPct / 100)));
+                              const nextIncM = Math.max(0, Math.round(draftIncomingMins * (1 + adjIncTrafficPct / 100)));
+                              const nextOutRev = Math.max(0, Number((draftOutgoingRevRate * (1 + adjOutRevRatePct / 100)).toFixed(4)));
+                              const nextCarriers = draftCarriers.map(c => ({
+                                ...c,
+                                incomingRevenueRate: Math.max(0, Number((c.incomingRevenueRate * (1 + adjIncRevRatePct / 100)).toFixed(4))),
+                                outgoingCostRate: Math.max(0, Number((c.outgoingCostRate * (1 + adjOutCostRatePct / 100)).toFixed(4)))
+                              }));
+                              setDraftOutgoingMins(nextOutM);
+                              setDraftIncomingMins(nextIncM);
+                              setDraftOutgoingRevRate(nextOutRev);
+                              setDraftCarriers(nextCarriers);
+                              triggerLocalRecalculate(nextOutM, nextIncM, nextOutRev, nextCarriers);
+                              setAdjOutTrafficPct(0);
+                              setAdjIncTrafficPct(0);
+                              setAdjOutRevRatePct(0);
+                              setAdjIncRevRatePct(0);
+                              setAdjOutCostRatePct(0);
+                              setSuccessMsg('Applied % adjustments to unsaved draft. Click "Save Simulation" to persist.');
+                              setTimeout(() => setSuccessMsg(null), 3500);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            Apply to Draft
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {adjOpen && (
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
+                        {[
+                          { label: 'Out Traffic %', val: adjOutTrafficPct, set: setAdjOutTrafficPct },
+                          { label: 'Inc Traffic %', val: adjIncTrafficPct, set: setAdjIncTrafficPct },
+                          { label: 'Out Rev Rate %', val: adjOutRevRatePct, set: setAdjOutRevRatePct },
+                          { label: 'Inc Rev Rate %', val: adjIncRevRatePct, set: setAdjIncRevRatePct },
+                          { label: 'Out Cost Rate %', val: adjOutCostRatePct, set: setAdjOutCostRatePct }
+                        ].map(item => (
+                          <div key={item.label}>
+                            <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">{item.label}</label>
+                            <input
+                              type="number"
+                              step={1}
+                              value={item.val}
+                              onChange={e => item.set(Number(e.target.value) || 0)}
+                              className="w-full px-2 py-1 text-xs font-bold bg-white border border-slate-200 rounded-md tabular-nums text-[#0f2942]"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -154,7 +154,9 @@ export const getApprovedDecisionById = async (id: string): Promise<ApprovedDecis
  * Approve a Final Scenario (persists approved allocation independently in database)
  */
 export const approveFinalScenario = async (input?: {
+  scenarioId?: string;
   scenarioName?: string;
+  sourceSimulationName?: string;
   outgoingMinutes?: number;
   incomingMinutes?: number;
   outgoingRevenueRate?: number;
@@ -165,7 +167,9 @@ export const approveFinalScenario = async (input?: {
   if (!targetInput || !targetInput.carriers || targetInput.carriers.length === 0) {
     const activeFinal = await getFinalScenario();
     targetInput = {
+      scenarioId: activeFinal.id,
       scenarioName: activeFinal.name,
+      sourceSimulationName: activeFinal.sourceSimulationId ? `Simulation (${activeFinal.sourceSimulationId})` : 'Final Scenario',
       outgoingMinutes: activeFinal.outgoingMinutes,
       incomingMinutes: activeFinal.incomingMinutes,
       outgoingRevenueRate: activeFinal.outgoingRevenueRate,
@@ -181,16 +185,18 @@ export const approveFinalScenario = async (input?: {
 
   // Calculate official results
   const calculated = calculateMultiCarrierSimulation({
-    outgoingMinutes: targetInput.outgoingMinutes || 100000,
-    incomingMinutes: targetInput.incomingMinutes || 200000,
-    outgoingRevenueRate: targetInput.outgoingRevenueRate || 1.0,
+    outgoingMinutes: Number(targetInput.outgoingMinutes ?? 0),
+    incomingMinutes: Number(targetInput.incomingMinutes ?? 0),
+    outgoingRevenueRate: Number(targetInput.outgoingRevenueRate ?? 0),
     carriers: targetInput.carriers || []
   });
 
   // Save to database table ApprovedCommercialDecision
   const created = await prisma.approvedCommercialDecision.create({
     data: {
+      scenarioId: targetInput.scenarioId || null,
       scenarioName: targetInput.scenarioName || 'Final Commercial Scenario',
+      sourceSimulationName: targetInput.sourceSimulationName || 'Final Scenario',
       status: 'Approved',
       approvalTimestamp: new Date(),
       outgoingMinutes: calculated.outgoingMinutes,

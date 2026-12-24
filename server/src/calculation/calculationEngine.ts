@@ -265,6 +265,7 @@ export function calculateMultiCarrierSimulation(
     destinationOperator: input.destinationOperator,
     isSaved: input.isSaved ?? false,
     isApproved: input.isApproved ?? false,
+    dataProvenance: input.dataProvenance,
     outgoingMinutes: outgoingMins.toNumber(),
     incomingMinutes: incomingMins.toNumber(),
     outgoingRevenueRate: outgoingRevRate.toNumber(),

@@ -54,7 +54,6 @@ export const FinalDecisionApprovalPage: React.FC<FinalDecisionApprovalPageProps>
     );
   }
 
-  const isApproved = Boolean(approvedRecord) || finalScenario.validation?.isOutgoingShare100 && false; // tracked dynamically
   const statusLabel = approvedRecord ? 'Approved' : 'Ready for Approval';
   const approvalDate = approvedRecord
     ? new Date(approvedRecord.approvalTimestamp).toLocaleString('en-US')
@@ -68,7 +67,9 @@ export const FinalDecisionApprovalPage: React.FC<FinalDecisionApprovalPageProps>
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          scenarioId: finalScenario.id,
           scenarioName: finalScenario.name || 'Final Commercial Scenario',
+          sourceSimulationName: finalScenario.sourceSimulationId ? `Simulation (${finalScenario.sourceSimulationId})` : 'Final Scenario',
           outgoingMinutes: finalScenario.outgoingMinutes,
           incomingMinutes: finalScenario.incomingMinutes,
           outgoingRevenueRate: finalScenario.outgoingRevenueRate,
@@ -109,32 +110,32 @@ export const FinalDecisionApprovalPage: React.FC<FinalDecisionApprovalPageProps>
   return (
     <div className="space-y-6">
       {/* Top Banner & Header */}
-      <div className="bg-gradient-to-r from-slate-900 via-emerald-950 to-slate-900 text-white p-6 rounded-2xl shadow-lg border border-emerald-500/30 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white p-6 rounded-2xl shadow-[0_1px_2px_rgba(15,41,66,0.04)] border border-slate-200 border-l-4 border-l-emerald-600 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
-          <div className="p-3 bg-emerald-500/20 text-emerald-400 rounded-xl border border-emerald-500/30">
+          <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl border border-emerald-200">
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-xl font-black tracking-tight text-white">Final Commercial Decision</h2>
+              <h2 className="text-lg font-bold tracking-tight text-[#0f2942]">Final Commercial Decision</h2>
               <span className={`px-2.5 py-0.5 text-[10px] font-bold tracking-wide uppercase rounded-full border ${approvedRecord
-                  ? 'bg-emerald-500/30 text-emerald-300 border-emerald-500/40'
-                  : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
                 }`}>
                 {statusLabel}
               </span>
             </div>
-            <p className="text-xs text-slate-300 mt-1">
+            <p className="text-xs text-slate-500 mt-0.5">
               Review proposed carrier traffic allocation, inspect final commercial impacts, and execute formal business approval.
             </p>
           </div>
         </div>
 
         {/* Global Action Bar */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={onBackToFinalScenario}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/15 transition-all cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-50 hover:bg-slate-100 text-[#0f2942] border border-slate-200 transition-all cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" /> Back to Final Scenario
           </button>
@@ -169,7 +170,7 @@ export const FinalDecisionApprovalPage: React.FC<FinalDecisionApprovalPageProps>
               };
               exportApprovedDecisionToPdf(recordToExport);
             }}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-white text-slate-900 hover:bg-slate-100 transition-all shadow-md cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-white text-[#0f2942] hover:bg-slate-50 border border-slate-200 transition-all shadow-2xs cursor-pointer"
           >
             <Printer className="w-4 h-4 text-emerald-600" /> Export PDF Report
           </button>
@@ -177,13 +178,13 @@ export const FinalDecisionApprovalPage: React.FC<FinalDecisionApprovalPageProps>
           {!approvedRecord ? (
             <button
               onClick={() => setShowConfirmModal(true)}
-              className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-all shadow-md cursor-pointer"
+              className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-sm cursor-pointer"
             >
               <FileCheck className="w-4 h-4" /> Approve Traffic Allocation
             </button>
           ) : (
-            <span className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" /> Allocation Approved
+            <span className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Allocation Approved
             </span>
           )}
         </div>
@@ -328,7 +329,7 @@ export const FinalDecisionApprovalPage: React.FC<FinalDecisionApprovalPageProps>
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="bg-slate-900 text-white font-bold uppercase tracking-wider text-[10px]">
+              <tr className="bg-slate-50 text-[#0f2942] border-b border-slate-200 font-bold uppercase tracking-wider text-[10px]">
                 <th className="py-3 px-4">Carrier</th>
                 <th className="py-3 px-4 text-center">Inc Share</th>
                 <th className="py-3 px-4 text-center">Out Share</th>
